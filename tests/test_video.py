@@ -237,7 +237,7 @@ class TestMp4Output:
         output_path = tmp_path / "out.mp4"
         height, width = arrays[0].shape[:2]
 
-        video._write_mp4(frames, output_path, fps=10.0, frame_size=(width, height))
+        video_io.write_mp4(frames, output_path, fps=10.0, frame_size=(width, height))
 
         decoded = [
             np.asarray(f.convert("RGB")) for f, _ in video_io.iter_frames(output_path)
@@ -256,7 +256,7 @@ class TestMp4Output:
         frames = (Image.fromarray(arr, mode="RGB") for _ in range(3))
         output_path = tmp_path / "odd.mp4"
 
-        video._write_mp4(frames, output_path, fps=10.0, frame_size=(17, 15))
+        video_io.write_mp4(frames, output_path, fps=10.0, frame_size=(17, 15))
 
         decoded = [f for f, _ in video_io.iter_frames(output_path)]
         assert len(decoded) == 3
@@ -572,3 +572,71 @@ class TestColorMergeConsistency:
         }
         assert len(background_like) == 1
         assert background_like <= shared
+
+
+def test_video_mesh_uses_full_scaled_coordinates():
+    frame = Image.new("RGBA", (32, 24), "red")
+    lines, factor = video.compute_video_mesh([frame], pixel_width=4)
+    assert lines == (
+        [i * factor for i in range(0, 33, 4)],
+        [i * factor for i in range(0, 25, 4)],
+    )
+
+
+def test_video_transparent_border_preserves_black_sprite():
+    frame = Image.new("RGBA", (32, 32))
+    frame.paste("black", (8, 8, 24, 24))
+    lines = list(range(0, 33, 8))
+    pipeline = video.FramePipeline(
+        (lines, lines), 1, frame.size, [frame], transparent_background=True
+    )
+    result = pipeline.process(frame)
+    assert result.getpixel((0, 0))[3] == 0
+    assert result.getpixel((1, 1)) == (0, 0, 0, 255)
+
+
+@pytest.mark.parametrize("fps", [24, 30, 60])
+def test_gif_delays_track_elapsed_time(fps):
+    delays = video_io.gif_delays(fps * 60, fps)
+    assert all(d >= 10 and d % 10 == 0 for d in delays)
+    assert (
+        np.max(np.abs(np.cumsum(delays) - np.arange(1, len(delays) + 1) * 1000 / fps))
+        <= 5
+    )
+
+
+def test_mp4_to_gif_roundtrip_duration(tmp_path):
+    path = tmp_path / "timing.mp4"
+    frames = [np.full((32, 32, 3), 255 * (i % 2), dtype=np.uint8) for i in range(60)]
+    _save_mp4(frames, path, fps=60)
+    output = video.pixelate_video(
+        path, tmp_path / "out.gif", PixelateConfig(pixel_width=8)
+    )
+    durations = [duration for _, duration in video_io.iter_frames(output)]
+    assert len(durations) == 60
+    assert sum(durations) == 1000
+
+
+@pytest.mark.parametrize("count", [0, 3, 15])
+def test_inaccurate_frame_count_is_resampled_evenly(count, monkeypatch):
+    def frames(path):
+        for i in range(11):
+            yield Image.new("RGBA", (8, 8), (i, 0, 0, 255)), 40
+
+    monkeypatch.setattr(video_io, "iter_frames", frames)
+    info = video_io.VideoInfo(count, 25, (8, 8), False)
+    samples = video_io.read_sample_frames(Path("frames.mp4"), 3, info)
+    assert [f.getpixel((0, 0))[0] for f in samples] == [0, 5, 10]
+
+
+def test_invalid_frame_dimensions(monkeypatch):
+    with pytest.raises(ValueError, match="dimensions"):
+        video_io.VideoInfo(1, 25, (0, 16), False)
+    frames = [Image.new("RGBA", (8, 8)), Image.new("RGBA", (9, 8))]
+    monkeypatch.setattr(video_io, "iter_frames", lambda p: ((f, 40) for f in frames))
+    with pytest.raises(ValueError, match="frame size"):
+        video_io.read_sample_frames(
+            Path("bad.mp4"), 1, video_io.VideoInfo(2, 25, (8, 8), False)
+        )
+    with pytest.raises(ValueError, match="same size"):
+        video.compute_video_mesh(frames)

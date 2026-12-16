@@ -53,29 +53,20 @@ def test_partial_run_has_no_overall_score():
     )
 
 
-def test_oracle_accounts_for_scale_crop_and_partial_cells():
-    assert expected_mesh((18, 12), 6, scale=2, crop=2) == [
-        [0, 10, 22, 31],
-        [0, 10, 19],
-    ]
-    # Same source at fallback scale: the crop remains two detector pixels.
-    assert expected_mesh((18, 12), 6, scale=1, crop=2) == [
-        [0, 4, 10, 13],
-        [0, 4, 7],
-    ]
-    # Original 18x12 image cropped [y=1:-2, x=2:-1].
-    assert expected_mesh((15, 9), 6, scale=2, crop=2, source_offset=(2, 1)) == [
-        [0, 6, 18, 25],
-        [0, 8, 13],
+def test_oracle_accounts_for_scale_and_partial_cells():
+    assert expected_mesh((18, 12), 6, scale=2) == [[0, 12, 24, 36], [0, 12, 24]]
+    assert expected_mesh((18, 12), 6, scale=1) == [[0, 6, 12, 18], [0, 6, 12]]
+    assert expected_mesh((15, 9), 6, scale=2, source_offset=(2, 1)) == [
+        [0, 8, 20, 30],
+        [0, 10, 18],
     ]
 
 
 def test_oracle_excludes_boundaries_on_outer_extent():
-    assert expected_mesh((6, 6), 3, scale=1, crop=0) == [[0, 3, 5], [0, 3, 5]]
-    # At this crop the first latent cell is removed entirely.
-    assert expected_mesh((6, 6), 3, scale=2, crop=2, source_offset=(2, 1)) == [
-        [0, 6, 7],
-        [0, 2, 7],
+    assert expected_mesh((6, 6), 3, scale=1) == [[0, 3, 6], [0, 3, 6]]
+    assert expected_mesh((6, 6), 3, scale=2, source_offset=(2, 1)) == [
+        [0, 2, 8, 12],
+        [0, 4, 10, 12],
     ]
 
 

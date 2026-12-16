@@ -31,13 +31,13 @@ widths 4, 6, 9, and 13; the other families use widths 6 and 10. Retained images
 are byte-for-byte identical to their corpus-v1 counterparts: filtering happens
 after replaying the original RNG sequence. Scores across corpus versions are
 not directly comparable because the evaluated population changed.
-Metrics v2 adds independent geometry checks; the old width diagnostic remains
-unchanged. Each case computes all three metrics before asserting, so a width
+Metrics v3 measures geometry in full scaled coordinates. The width diagnostic
+remains unchanged. Each case computes all three metrics before asserting, so a width
 failure cannot prevent geometry measurements. A case passes only if all three
 metrics pass, but CI remains advisory:
 
 - **Width:** exact construction width in source-image pixels.
-- **Dimensions:** exact column/row counts for the cropped latent grid, including
+- **Dimensions:** exact column/row counts for the full latent grid, including
   partial cells. Counts are derived from construction geometry, not hardcoded to
   16 by 12 after cropping.
 - **Boundaries:** one-to-one matching of interior detected/expected lines within
@@ -45,19 +45,19 @@ metrics pass, but CI remains advisory:
   requires no missed or extra boundaries on either axis. This tolerance is an
   explicit localization allowance, not fitted to make current outputs pass.
 
-The oracle transforms original grid boundaries using the synthetic crop offset
-(`x=2, y=1` for the offset family), the actual detector scale (including fallback),
-and the configured detector crop, which occurs after scaling. It uses the
-existing detector's outer-line convention `[0, cropped_size - 1]`, excluding
-interior boundaries coincident with those outer lines. That convention is not a
-claim that the pipeline retains every source border pixel.
+The oracle transforms the construction grid by the input crop offset
+(`x=2, y=1` for the offset family) and the actual detector scale. The detector
+ignores the configured border for evidence only. The mesh covers the complete
+scaled image, from zero through the exclusive width and height. Metrics v2
+used cropped coordinates and an inclusive final index. Compare geometry
+scores only within a metrics version.
 
 Matching maximizes the number of one-to-one matches, then minimizes total
 localization error. Extra lines cannot inflate recall without reducing precision.
 The JSON includes per-axis precision, recall, missing/extra coordinates, and mean
 and maximum displacement of matched lines in source pixels. Coordinates in
-`expected_lines`, `detected_lines`, and missing/extra lists are in the cropped,
-scaled detector space. Matched displacement alone can hide misses, so always read
+`expected_lines`, `detected_lines`, and missing/extra lists are in full
+scaled image space. Matched displacement alone can hide misses, so always read
 it alongside missing/extra counts. Outer-extent displacement is reported separately.
 
 Different reported widths can produce identical meshes: they should then have
@@ -114,3 +114,34 @@ environment. Changing RNG loop order changes the generated images; preserve the
 original RNG stream and introduce a new corpus version for generator changes. The original known
 texture regressions remain advisory here; promote agreed supported behavior to
 ordinary regression tests when fixing it.
+
+## End-to-end reconstruction and performance
+
+Run the following commands with the same lockfile and hardware for each revision.
+
+```sh
+uv run python -m tests.reconstruction --json /tmp/reconstruction.json
+uv run python scripts/benchmark.py
+```
+
+The reconstruction report runs both color methods through the public image API.
+It disables dominant-color merging and allows 256 palette entries to isolate
+sampling errors. It compares full-image boundaries in scaled coordinates,
+including the exclusive right and bottom endpoints. Exact RGB is the fraction
+of mutually visible pixels matching all channels, MAE is mean absolute channel
+error (0–255), and alpha is the fraction of exact alpha matches. A dash means
+sizes disagree or no pixels are jointly visible. Inspect size and alpha alongside
+RGB. The flat image has no identifiable spacing and a one-cell target.
+The extra stress cases are separate from the weighted mesh corpus.
+
+The performance script runs each case in a fresh process on Linux or macOS.
+It prints JSON lines with elapsed seconds, peak process RSS in MiB (including
+setup), and throughput for a 12-frame 512×512 GIF converted to MP4. Timings
+exclude fixture preparation. Select one probe with e.g. `--case 512`. The
+2048 probe can require several GiB. These measurements are advisory.
+
+For a visual comparison, run `uv run python scripts/gen_outputs.py --output-dir /tmp/before`
+on the base revision with the comparison tooling installed. On the candidate
+run `uv run python scripts/gen_outputs.py --baseline-dir /tmp/before`.
+Each case's comparison.png shows input, previous result, current result, and
+mesh. Without a baseline directory the frozen examples are used where available.

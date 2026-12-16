@@ -3,6 +3,9 @@
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as _version
 
+# Load the compatibility module before binding the public function. Subsequent
+# legacy imports then reuse the module without rebinding the package attribute.
+from proper_pixel_art import pixelate as _legacy_pixelate  # noqa: F401
 from proper_pixel_art.config import (
     ColorConfig,
     DominantConfig,

@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- Mesh coordinates cover the entire scaled image. The last boundaries are the
+  exclusive width and height. Border cropping now affects detection evidence
+  only. Output dimensions and edge colors can change, including for videos.
+- Palette voting ignores transparent samples. When transparency is the most
+  common boundary value, background removal preserves the existing alpha mask.
+- Video-to-GIF conversion rounds cumulative frame times to GIF ticks. Sampling
+  unindexed videos uses an extra decoding pass to bound memory.
+- Invalid numeric ranges and malformed CLI inputs report errors earlier.
+  Legacy imports leave the package-level `pixelate` function callable.
+- Added reconstruction and performance probes and side-by-side visual comparisons.
+  See [benchmark instructions](tests/MESH_BENCHMARK.md).
+
 ## 2.0.0
 
 A breaking cleanup release: the config object is now the single source of

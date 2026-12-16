@@ -26,9 +26,7 @@ def test_synthetic_mesh(case_id, family, expected_width, image, source_offset, r
         lines, scale, width = mesh.compute_mesh_with_scaling(
             image.convert("RGBA"), mesh_config=config
         )
-        expected = expected_mesh(
-            image.size, expected_width, scale, config.crop_border_pixels, source_offset
-        )
+        expected = expected_mesh(image.size, expected_width, scale, source_offset)
         result.update(
             detected_width=width / scale,
             width_passed=width / scale == expected_width,

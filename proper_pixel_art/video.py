@@ -6,13 +6,12 @@ Pixelates animations in two passes for temporal consistency and speed:
    the pixel mesh (from aggregated edge maps), the color palette, and the
    background color for transparency.
 2. Stream all frames through a :class:`FramePipeline` that applies those
-   decisions with vectorized per-frame work (no Python per-cell loops, no
-   per-frame resizes).
+   decisions. MP4 is streamed and GIF retains the output frames for its palette.
 """
 
 import logging
 from collections import Counter
-from fractions import Fraction
+from itertools import chain
 from math import ceil
 from pathlib import Path
 
@@ -21,23 +20,20 @@ from PIL import Image
 from tqdm import tqdm
 
 from proper_pixel_art import colors, mesh, utils, video_io
+from proper_pixel_art.cells import (
+    build_cell_map,
+    downsample_binned,
+    downsample_quantized,
+)
 from proper_pixel_art.config import (
     ColorConfig,
     MeshConfig,
     PixelateConfig,
     VideoConfig,
 )
-from proper_pixel_art.image import (
-    build_cell_map,
-    downsample_binned,
-    downsample_quantized,
-)
 from proper_pixel_art.utils import Mesh
 
 logger = logging.getLogger(__name__)
-
-# Pixel budget for the all-frames mosaic used to build the shared GIF palette.
-_MAX_PALETTE_MOSAIC_PIXELS = 2_000_000
 
 
 def _scaled_greys(
@@ -45,13 +41,10 @@ def _scaled_greys(
     upscale_factor: int,
     mesh_config: MeshConfig | None = None,
 ) -> list[np.ndarray]:
-    """Grayscale array per sampled frame, upscaled then cropped/clamped via
-    ``mesh.compute_grey``. Everything the mesh pass derives from the frames —
-    edge maps and width scoring alike — starts here, so both live in the same
-    (upscaled, cropped) coordinate space and the transform runs once."""
+    """Prepare samples for edge voting and scoring at the same resolution."""
     return [
         mesh.compute_grey(
-            utils.scale_img(frame.convert("RGBA"), upscale_factor),
+            utils.scale_img(utils.as_rgba(frame), upscale_factor),
             mesh_config=mesh_config,
         )
         for frame in frames
@@ -126,62 +119,30 @@ def compute_video_mesh(
     Returns:
         Tuple of (mesh, upscale_factor used)
     """
-    greys = _scaled_greys(frames, upscale_factor, mesh_config)
-    aggregated = aggregate_edge_maps(
-        greys,
-        mesh_config=mesh_config,
-        min_vote_fraction=min_vote_fraction,
-    )
+    if not frames or any(frame.size != frames[0].size for frame in frames):
+        raise ValueError("Mesh detection requires frames of the same size")
 
-    if intermediate_dir is not None:
-        intermediate_dir.mkdir(parents=True, exist_ok=True)
+    def detect(scale: int, width: int | None) -> tuple[Mesh, int]:
+        greys = _scaled_greys(frames, scale, mesh_config)
+        aggregated = aggregate_edge_maps(
+            greys, mesh_config=mesh_config, min_vote_fraction=min_vote_fraction
+        )
+        representative = (
+            utils.scale_img(frames[0], scale) if intermediate_dir is not None else None
+        )
+        return mesh.compute_mesh_from_edges(
+            aggregated,
+            pixel_width=width,
+            intermediate_dir=intermediate_dir,
+            original_img=representative,
+            mesh_config=mesh_config,
+            profiles=_edge_density_profiles(aggregated),
+            # Score within each frame so motion doesn't dilute the spatial variance.
+            score_image=np.stack(greys) if width is None else None,
+        )
 
-    # The aggregated edge map is at the upscaled resolution (each frame is scaled
-    # by upscale_factor before edge detection), so the debug overlay must match.
-    representative = (
-        utils.scale_img(frames[0].convert("RGBA"), upscale_factor)
-        if intermediate_dir is not None
-        else None
-    )
-    upscaled_pixel_width = (
-        pixel_width * upscale_factor if pixel_width is not None else None
-    )
-    mesh_lines, _ = mesh.compute_mesh_from_edges(
-        aggregated,
-        pixel_width=upscaled_pixel_width,
-        intermediate_dir=intermediate_dir,
-        original_img=representative,
-        mesh_config=mesh_config,
-        profiles=_edge_density_profiles(aggregated),
-        # A stack rather than a mean: averaging frames with moving content
-        # washes out the spatial structure that width scoring depends on.
-        score_image=np.stack(greys),
-    )
-    if not mesh.is_trivial_mesh(mesh_lines):
-        return mesh_lines, upscale_factor
-
-    # Fallback: try without upscaling. This overwrites the debug images from the
-    # attempt above, which is fine — the fallback mesh is the one we return.
-    # The fallback edge map is at the original scale, so the greys must be
-    # recomputed at scale 1 rather than reused.
-    greys_fallback = _scaled_greys(frames, 1, mesh_config)
-    aggregated_fallback = aggregate_edge_maps(
-        greys_fallback,
-        mesh_config=mesh_config,
-        min_vote_fraction=min_vote_fraction,
-    )
-    fallback_mesh, _ = mesh.compute_mesh_from_edges(
-        aggregated_fallback,
-        pixel_width=pixel_width,
-        intermediate_dir=intermediate_dir,
-        original_img=frames[0].convert("RGBA")
-        if intermediate_dir is not None
-        else None,
-        mesh_config=mesh_config,
-        profiles=_edge_density_profiles(aggregated_fallback),
-        score_image=np.stack(greys_fallback),
-    )
-    return fallback_mesh, 1
+    lines, factor, _ = mesh.with_scale_fallback(detect, upscale_factor, pixel_width)
+    return lines, factor
 
 
 def build_global_palette(
@@ -203,7 +164,7 @@ def build_global_palette(
     """
     color_config = color_config or ColorConfig()
     mosaic_array = np.concatenate(
-        [np.asarray(frame.convert("RGBA")) for frame in frames], axis=0
+        [np.asarray(utils.as_rgba(frame)) for frame in frames], axis=0
     )
     mosaic = Image.fromarray(mosaic_array, mode="RGBA")
 
@@ -213,21 +174,9 @@ def build_global_palette(
     )
     background_hex = "#{:02x}{:02x}{:02x}".format(*background)
 
-    clamped = colors.clamp_alpha(
-        mosaic,
-        color_config,
-        mode="RGB",
-        background_hex=background_hex,
+    palette_img = colors.palette_img(
+        mosaic, color_config, intermediate_dir, background_hex=background_hex
     )
-    palette = color_config.palette
-    palette_img = clamped.quantize(
-        colors=palette.num_colors,
-        method=palette.quantize,
-        dither=palette.dither_mode,
-        kmeans=palette.kmeans,
-    )
-    if intermediate_dir is not None:
-        palette_img.save(intermediate_dir / "quantized_original.png")
     return palette_img, background_hex
 
 
@@ -256,15 +205,13 @@ class FramePipeline:
         width, height = frame_size
         factor = upscale_factor
         self.color_config = color_config or ColorConfig()
-        self.transparent_background = transparent_background
         self.scale_result = scale_result
-        self.skip_quantization = self.color_config.method == "dominant"
 
         self.cell_map = build_cell_map(mesh_lines, (height * factor, width * factor))
         self._row_idx = np.arange(height * factor) // factor
         self._col_idx = np.arange(width * factor) // factor
 
-        if self.skip_quantization:
+        if self.color_config.method == "dominant":
             self.palette_img = None
             self.palette_rgb = None
             self.background_hex = None
@@ -282,26 +229,28 @@ class FramePipeline:
         # color mapping, so merging cannot flicker between frames.
         self.color_merger: colors.ColorMerger | None = None
         dominant = self.color_config.dominant
-        if self.skip_quantization and dominant.merge_distance > 0:
+        merge = self.color_config.method == "dominant" and dominant.merge_distance > 0
+        if merge or transparent_background:
             small_samples = [self._downsample_frame(f) for f in sample_frames]
+        if merge:
             self.color_merger = colors.ColorMerger(
                 dominant, alpha_threshold=self.color_config.alpha_threshold
             ).fit(small_samples)
 
         self.background_color: colors.RGB | None = None
         if transparent_background:
-            self.background_color = self._pick_transparency_color(sample_frames)
+            self.background_color = self._pick_transparency_color(small_samples)
 
     def _upscaled(self, array: np.ndarray) -> np.ndarray:
         """Nearest-neighbor expand an original-resolution array to the
         upscaled grid the mesh was computed on."""
-        return array[self._row_idx][:, self._col_idx]
+        return array[self._row_idx[:, None], self._col_idx]
 
     def _downsample_frame(self, frame: Image.Image) -> Image.Image:
         """Collapse one frame to true-resolution RGBA (no post-processing)."""
-        frame_rgba = frame.convert("RGBA")
+        frame_rgba = utils.as_rgba(frame)
 
-        if self.skip_quantization:
+        if self.color_config.method == "dominant":
             rgba = self._upscaled(np.asarray(frame_rgba))
             out = downsample_binned(rgba, self.cell_map, self.color_config)
         else:
@@ -316,28 +265,25 @@ class FramePipeline:
                 dither=self.color_config.palette.dither_mode,
             )
             palette_idx = self._upscaled(np.asarray(quantized))
-            alpha = self._upscaled(np.asarray(frame_rgba)[..., 3])
+            alpha = self._upscaled(np.asarray(frame_rgba.getchannel("A")))
             out = downsample_quantized(
                 palette_idx, alpha, self.cell_map, self.palette_rgb, self.color_config
             )
 
         return Image.fromarray(out, mode="RGBA")
 
-    def _pick_transparency_color(self, sample_frames: list[Image.Image]) -> colors.RGB:
+    def _pick_transparency_color(
+        self, sample_frames: list[Image.Image]
+    ) -> colors.RGB | None:
         """Most common boundary color across the downsampled sample frames,
         decided once so every frame clears the same background color."""
         boundary_counts: Counter = Counter()
-        for frame in sample_frames:
-            small_img = self._downsample_frame(frame)
+        for small_img in sample_frames:
             # Match process(): the boundary color is picked on merged colors
             # because transparency is applied after merging there too.
             if self.color_merger is not None:
                 small_img = self.color_merger.apply(small_img)
-            small = np.asarray(small_img.convert("RGB"))
-            boundary = np.concatenate(
-                [small[0], small[-1], small[1:-1, 0], small[1:-1, -1]]
-            )
-            boundary_counts.update(map(tuple, boundary))
+            boundary_counts.update(colors.boundary_counts(small_img))
         return boundary_counts.most_common(1)[0][0]
 
     def process(self, frame: Image.Image) -> Image.Image:
@@ -351,113 +297,6 @@ class FramePipeline:
         if self.scale_result and self.scale_result > 1:
             result = utils.scale_img(result, int(self.scale_result))
         return result
-
-
-def _write_mp4(
-    frames_iter, output_path: Path, fps: float, frame_size: tuple[int, int]
-) -> None:
-    """Write frames to MP4, streaming one frame at a time.
-
-    Encodes with libx264 at crf=1 (near-lossless) in yuv420p, the one pixel
-    format every player (including Safari/QuickTime) accepts. The 4:2:0
-    chroma subsampling is invisible for pixel art once each logical pixel
-    spans at least a 2x2 block, and crf=1 preserves the hard edges that
-    default rate control smears.
-    """
-    import av  # lazy: only MP4 writing needs it
-
-    width, height = frame_size
-    # yuv420p requires even dimensions; pad right/bottom by replicating the
-    # edge row/column (visually invisible for pixel art).
-    out_w, out_h = width + width % 2, height + height % 2
-
-    logger.info("Writing MP4 (libx264, crf 1)")
-    with av.open(str(output_path), mode="w") as container:
-        stream = container.add_stream(
-            "libx264", rate=Fraction(fps).limit_denominator(65535)
-        )
-        stream.width, stream.height = out_w, out_h
-        stream.pix_fmt = "yuv420p"
-        stream.options = {"crf": "1", "preset": "medium"}
-        for frame in frames_iter:
-            rgb = np.asarray(frame.convert("RGB"))
-            if (out_w, out_h) != (width, height):
-                rgb = np.pad(
-                    rgb, ((0, out_h - height), (0, out_w - width), (0, 0)), mode="edge"
-                )
-            video_frame = av.VideoFrame.from_ndarray(rgb, format="rgb24")
-            # Convert chroma with an exact 2x2 box filter ("AREA"): the
-            # default bicubic filter's wide taps bleed chroma several pixels
-            # across the hard color edges pixel art is made of.
-            video_frame = video_frame.reformat(format="yuv420p", interpolation="AREA")
-            for packet in stream.encode(video_frame):
-                container.mux(packet)
-        for packet in stream.encode():  # flush
-            container.mux(packet)
-
-
-def _write_gif(
-    frames: list[Image.Image],
-    output_path: Path,
-    durations_ms: list[int],
-    color_config: ColorConfig | None = None,
-) -> None:
-    """Write frames to GIF with a single shared palette and per-frame durations.
-
-    GIF transparency is binary: pixels with alpha below the configured
-    threshold map to one reserved transparent palette index.
-    """
-    color_config = color_config or ColorConfig()
-    alpha_arrays = [np.asarray(f.convert("RGBA"))[..., 3] for f in frames]
-    has_transparency = any(
-        (alpha < color_config.alpha_threshold).any() for alpha in alpha_arrays
-    )
-
-    # One palette for the whole animation: quantize a mosaic of all frames.
-    # Reserve index 255 for transparency when needed.
-    max_colors = 255 if has_transparency else 256
-    rgb_frames = [f.convert("RGB") for f in frames]
-    # Frames are nearest-neighbor upscaled true-resolution images, so every
-    # color is duplicated scale_result**2 times; stride-subsampling large
-    # mosaics bounds memory without meaningfully changing the palette.
-    total_pixels = sum(f.width * f.height for f in rgb_frames)
-    stride = max(1, round((total_pixels / _MAX_PALETTE_MOSAIC_PIXELS) ** 0.5))
-    mosaic_array = np.concatenate(
-        [np.asarray(f)[::stride, ::stride] for f in rgb_frames], axis=0
-    )
-    global_palette = Image.fromarray(mosaic_array, mode="RGB").quantize(
-        colors=max_colors,
-        method=color_config.palette.quantize,
-        dither=Image.Dither.NONE,
-    )
-    palette_data = global_palette.getpalette()
-    palette_data = palette_data + [0] * (768 - len(palette_data))
-
-    p_frames = []
-    for rgb, alpha in zip(rgb_frames, alpha_arrays, strict=True):
-        p_frame = rgb.quantize(palette=global_palette, dither=Image.Dither.NONE)
-        if has_transparency:
-            indices = np.asarray(p_frame).copy()
-            indices[alpha < color_config.alpha_threshold] = 255
-            p_frame = Image.fromarray(indices, mode="P")
-        p_frame.putpalette(palette_data)
-        p_frames.append(p_frame)
-
-    save_kwargs = {}
-    if has_transparency:
-        save_kwargs.update(transparency=255, disposal=2)
-    p_frames[0].save(
-        output_path,
-        save_all=True,
-        append_images=p_frames[1:],
-        duration=durations_ms,
-        loop=0,
-        optimize=False,
-        # Passing the shared palette makes Pillow write one global color
-        # table instead of a local table on every delta frame.
-        palette=bytes(palette_data),
-        **save_kwargs,
-    )
 
 
 def pixelate_video(
@@ -515,6 +354,10 @@ def pixelate_video(
             "Results may not look as expected with --transparent."
         )
 
+    if cfg.transparent_background and output_format == "mp4":
+        logger.warning(
+            "MP4 output has no alpha channel. Use GIF to preserve transparency."
+        )
     info = video_io.probe(input_path)
 
     # Pass 1: sample frames, then make all global decisions from them
@@ -545,6 +388,7 @@ def pixelate_video(
     # loop to drive the browser progress bar.
     total = info.n_frames if info.n_frames > 0 else None
     durations: list[int] = []
+    seen_delays: set[int] = set()
 
     def processed_frames():
         for frame, duration in tqdm(
@@ -553,7 +397,12 @@ def pixelate_video(
             desc="Processing frames",
             unit="frame",
         ):
-            durations.append(duration)
+            info.check_frame(frame)
+            if info.has_frame_delays:
+                if output_format == "gif":
+                    durations.append(duration)
+                else:
+                    seen_delays.add(duration)
             yield pipeline.process(frame)
 
     if output_format == "gif":
@@ -566,7 +415,9 @@ def pixelate_video(
                 output_path, input_path, f"_{width}x{height}", output_format
             )
         output_path.parent.mkdir(parents=True, exist_ok=True)
-        _write_gif(frames, output_path, durations, color_config=cfg.colors)
+        if not info.has_frame_delays:
+            durations = video_io.gif_delays(len(frames), info.fps)
+        video_io.write_gif(frames, output_path, durations, color_config=cfg.colors)
     else:
         frames_iter = processed_frames()
         try:
@@ -574,17 +425,18 @@ def pixelate_video(
         except StopIteration:
             raise ValueError(f"Could not read any frames from {input_path}") from None
 
-        def with_first():
-            yield first
-            yield from frames_iter
-
         if output_is_dir:
             output_path = utils.build_output_path(
                 output_path, input_path, f"_{first.width}x{first.height}", output_format
             )
         output_path.parent.mkdir(parents=True, exist_ok=True)
-        _write_mp4(with_first(), output_path, info.fps, (first.width, first.height))
-        if durations and max(durations) > 1.1 * min(durations):
+        video_io.write_mp4(
+            chain([first], frames_iter),
+            output_path,
+            info.fps,
+            (first.width, first.height),
+        )
+        if seen_delays and max(seen_delays) > 1.1 * min(seen_delays):
             logger.warning(
                 "Input has variable frame durations; "
                 "MP4 output uses a constant frame rate."

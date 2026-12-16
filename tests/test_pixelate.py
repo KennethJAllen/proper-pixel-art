@@ -125,6 +125,7 @@ def _assert_equal_modulo_mode_ties(
     reference: Image.Image,
     rgb: np.ndarray,
     mesh_lines: Mesh,
+    alpha: np.ndarray | None = None,
 ) -> None:
     """Assert the two downsample outputs agree on every cell, allowing cells
     with an exact mode-count tie to differ as long as both picked a tied mode
@@ -135,6 +136,10 @@ def _assert_equal_modulo_mode_ties(
     lines_x, lines_y = mesh_lines
     for j, i in np.argwhere((result_arr != reference_arr).any(axis=-1)):
         cell = rgb[lines_y[j] : lines_y[j + 1], lines_x[i] : lines_x[i + 1]]
+        if alpha is not None:
+            cell = cell[
+                alpha[lines_y[j] : lines_y[j + 1], lines_x[i] : lines_x[i + 1]] >= 128
+            ]
         counts = Counter(map(tuple, cell.reshape(-1, 3))).most_common()
         top_count = counts[0][1]
         tied_modes = {color for color, count in counts if count == top_count}
@@ -223,7 +228,7 @@ class TestDownsampleMatchesReference:
 
         result = downsample(image, mesh_lines, original_alpha=alpha)
         reference = _downsample_reference(image, mesh_lines, original_alpha=alpha)
-        _assert_equal_modulo_mode_ties(result, reference, rgb, mesh_lines)
+        _assert_equal_modulo_mode_ties(result, reference, rgb, mesh_lines, alpha)
 
     def test_quantized_path_without_alpha(self):
         rng = np.random.default_rng(3)
@@ -257,3 +262,53 @@ class TestDownsampleMatchesReference:
         _assert_equal_modulo_mode_ties(
             result_p, result_rgb, np.asarray(image_p.convert("RGB")), mesh_lines
         )
+
+
+def test_roundtrip_restores_detection_crop_and_covers_last_pixel(tmp_path):
+    original = (np.indices((12, 16)).sum(axis=0) % 2 * 255).astype(np.uint8)
+    image = Image.fromarray(original).resize((64, 48), Image.Resampling.NEAREST)
+    debug = tmp_path / "missing" / "debug"
+    for crop in (0, 2, 5):
+        config = PixelateConfig.from_dict({"mesh": {"crop_border_pixels": crop}})
+        result = pixelate(image, config, debug)
+        assert result.image.size == (16, 12)
+        np.testing.assert_array_equal(np.asarray(result.image.convert("L")), original)
+        for axis, size in zip(result.mesh, image.size, strict=True):
+            assert axis[0] == 0
+            assert axis[-1] == size * result.upscale_factor
+            assert np.all(np.diff(axis) > 0)
+        with Image.open(debug / "mesh.png") as overlay:
+            assert overlay.size == (128, 96)
+            assert overlay.getpixel((result.mesh[0][2], 3)) == (255, 0, 0, 255)
+            assert overlay.getpixel((127, 95)) == (255, 0, 0, 255)
+
+
+def test_tiny_and_featureless_images_are_one_cell():
+    for size in ((1, 1), (1, 7), (2, 2), (3, 3), (4, 4), (5, 5), (128, 16)):
+        result = pixelate(Image.new("RGB", size, "red"))
+        assert result.mesh == ([0, size[0]], [0, size[1]])
+        assert result.image.size == (1, 1)
+        assert result.image.getpixel((0, 0)) == (255, 0, 0, 255)
+
+
+def test_transparent_pixels_have_no_palette_vote():
+    image = Image.new("RGB", (10, 1), "white")
+    image.paste("red", (0, 0, 3, 1))
+    image.paste("blue", (3, 0, 6, 1))
+    alpha = np.array([[255] * 6 + [0] * 4], dtype=np.uint8)
+    out = downsample(image, ([0, 10], [0, 1]), original_alpha=alpha)
+    assert out.getpixel((0, 0)) in ((255, 0, 0, 255), (0, 0, 255, 255))
+
+
+def test_already_transparent_border_preserves_black_sprite():
+    image = Image.new("RGBA", (64, 64))
+    image.paste("black", (16, 16, 48, 48))
+    for method in ("dominant", "palette"):
+        cfg = PixelateConfig(
+            colors=ColorConfig(method=method),
+            pixel_width=8,
+            transparent_background=True,
+        )
+        out = pixelate(image, cfg).image
+        assert out.getpixel((0, 0))[3] == 0
+        assert out.getpixel((3, 3)) == (0, 0, 0, 255)

@@ -46,7 +46,7 @@ def get_cell_color_with_alpha(
 
     If at least ``majority_fraction`` of the cell's pixels are transparent
     (alpha < alpha_threshold), the cell becomes fully transparent (0,0,0,0);
-    otherwise it takes the most common RGB color at full opacity (R,G,B,255).
+    otherwise it takes the most common visible RGB color at full opacity (R,G,B,255).
 
     Args:
         cell_pixels: shape (height, width, 3), dtype=uint8 (RGB from quantized image).
@@ -60,7 +60,7 @@ def get_cell_color_with_alpha(
         return (0, 0, 0, 0)
 
     # Otherwise return most common color with full opacity
-    cell_color = get_opaque_cell_color(cell_pixels)
+    cell_color = get_opaque_cell_color(cell_pixels[cell_alpha >= alpha_threshold])
     return cell_color
 
 
