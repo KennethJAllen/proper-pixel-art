@@ -394,7 +394,7 @@ def test_select_pixel_width_skips_scoring_without_eligible_alternative(monkeypat
     grey = _checker_grey(8, 10)
     borders = [0, grey.shape[0] - 1]
     monkeypatch.setattr(
-        mesh,
+        mesh.scoring,
         "score_mesh",
         lambda *_args: pytest.fail("no alternative width needs scoring"),
     )
@@ -447,10 +447,22 @@ def test_detect_mesh_lines_handles_both_hough_shapes(
     the ``hough_lines[:, 0]`` unpack error on OpenCV 5)."""
     # One vertical line at x=30, one horizontal line at y=50.
     lines = np.array([[30, 0, 30, 99], [0, 50, 99, 50]], dtype=np.int32).reshape(shape)
-    monkeypatch.setattr(mesh.cv2, "HoughLinesP", lambda *args, **kwargs: lines)
+    monkeypatch.setattr(
+        mesh.detection.cv2, "HoughLinesP", lambda *args, **kwargs: lines
+    )
 
     edges = np.zeros((100, 100), dtype=np.uint8)
     lines_x, lines_y = mesh.detect_mesh_lines(edges, MeshConfig())
 
     assert 30 in lines_x
     assert 50 in lines_y
+
+
+def test_scoring_reuses_half_open_cells_and_keeps_frames_separate():
+    lines = ([1, 3, 5], [0, 2])
+    stack = np.array(
+        [[[200, 0, 2, 4, 4, 100]] * 2, [[1, 10, 10, 0, 4, 10]] * 2], dtype=np.uint8
+    )
+    # Frame one variances are 1 and 0, frame two has 0 and 4.
+    assert mesh.score_mesh(stack, lines) == pytest.approx(1.25)
+    assert mesh.score_mesh(stack[0], lines) == pytest.approx(0.5)

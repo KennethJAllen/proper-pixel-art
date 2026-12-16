@@ -8,6 +8,7 @@ from PIL import Image, ImageColor
 from scipy.cluster import hierarchy
 
 from proper_pixel_art.config import ColorConfig, DominantConfig
+from proper_pixel_art.utils import as_rgba
 
 RGB = tuple[int, int, int]
 RGBA = tuple[int, int, int, int]
@@ -26,7 +27,7 @@ def top_opaque_colors(
     """Return the most common opaque colors (RGB) up to
     ``color_config.top_colors_limit``."""
     color_config = color_config or ColorConfig()
-    rgba = img.convert("RGBA").copy()
+    rgba = img.convert("RGBA")
     rgba.thumbnail(color_config.thumbnail_size)  # speed and de-noise tiny details
     counts = Counter()
     for r, g, b, a in rgba.get_flattened_data():
@@ -112,15 +113,13 @@ def extract_and_scale_alpha(image: Image.Image, scale_factor: int = 1) -> np.nda
     Returns:
         Numpy array of alpha channel values (uint8), scaled if scale_factor != 1
     """
-    alpha_channel = np.array(image.convert("RGBA"))[:, :, 3]
-
+    alpha = as_rgba(image).getchannel("A")
     if scale_factor != 1:
-        alpha_img = Image.fromarray(alpha_channel, mode="L")
-        new_size = (alpha_img.width * scale_factor, alpha_img.height * scale_factor)
-        scaled_alpha_img = alpha_img.resize(new_size, Image.Resampling.NEAREST)
-        return np.array(scaled_alpha_img)
-    else:
-        return alpha_channel
+        alpha = alpha.resize(
+            (alpha.width * scale_factor, alpha.height * scale_factor),
+            Image.Resampling.NEAREST,
+        )
+    return np.asarray(alpha)
 
 
 def dominant_rgb_by_binning(rgb_pixels: np.ndarray, bin_size: int) -> RGB:
@@ -246,7 +245,7 @@ class ColorMerger:
         """Build the color mapping from the opaque pixels of small images."""
         counts: Counter = Counter()
         for image in images:
-            pixels = np.asarray(image.convert("RGBA")).reshape(-1, 4)
+            pixels = np.asarray(as_rgba(image)).reshape(-1, 4)
             # int() the components so the Counter's tuple keys are plain
             # Python ints, matching the .astype(int) keys apply() looks up
             opaque = pixels[pixels[:, 3] >= self.alpha_threshold][:, :3].astype(int)
@@ -291,7 +290,7 @@ class ColorMerger:
         """Remap an image's opaque colors through the fitted mapping. Colors
         unseen at fit time map to the nearest representative within the
         distance, else pass through unchanged. Transparent pixels are kept."""
-        rgba = np.asarray(image.convert("RGBA")).copy()
+        rgba = np.asarray(as_rgba(image)).copy()
         height, width = rgba.shape[:2]
         pixels = rgba.reshape(-1, 4)
         opaque = pixels[:, 3] >= self.alpha_threshold
@@ -333,6 +332,8 @@ def palette_img(
     image: Image.Image,
     color_config: ColorConfig | None = None,
     intermediate_dir: Path | None = None,
+    *,
+    background_hex: str | None = None,
 ) -> Image.Image:
     """
     Quantize the image to at most ``color_config.palette.num_colors`` and
@@ -345,7 +346,9 @@ def palette_img(
     increasing num_colors.
     """
     color_config = color_config or ColorConfig()
-    image_rgb = clamp_alpha(image, color_config, mode="RGB")
+    image_rgb = clamp_alpha(
+        image, color_config, mode="RGB", background_hex=background_hex
+    )
     palette = color_config.palette
     quantized_img = image_rgb.quantize(
         colors=palette.num_colors,
@@ -360,7 +363,7 @@ def palette_img(
 
 def boundary_counts(image: Image.Image) -> Counter[RGB | None]:
     """Count each border pixel once. None represents existing transparency."""
-    rgba = np.asarray(image.convert("RGBA"))
+    rgba = np.asarray(as_rgba(image))
     if min(image.size) == 1:
         boundary = rgba.reshape(-1, 4)
     else:
@@ -382,7 +385,7 @@ def apply_background_transparency(
     Takes the background color explicitly so callers processing many related
     images (video frames) can decide it once and apply it consistently.
     """
-    rgba = np.array(image.convert("RGBA"))
+    rgba = np.array(as_rgba(image))
     matches = (rgba[..., :3] == np.array(background_color, dtype=np.uint8)).all(axis=-1)
     rgba[matches, 3] = 0
     return Image.fromarray(rgba, mode="RGBA")

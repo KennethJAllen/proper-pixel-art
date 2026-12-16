@@ -50,8 +50,15 @@ def overlay_mesh_lines(
     return canvas
 
 
+def as_rgba(image: Image.Image) -> Image.Image:
+    """Avoid a copy when an RGBA input can be reused without mutation."""
+    return image if image.mode == "RGBA" else image.convert("RGBA")
+
+
 def scale_img(img: Image.Image, scale: int) -> Image.Image:
     """Scales the image up via nearest neighbor by scale factor."""
+    if scale == 1:
+        return img
     w, h = img.size
     w_new, h_new = int(w * scale), int(h * scale)
     new_size = w_new, h_new

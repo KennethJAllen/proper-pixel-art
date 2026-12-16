@@ -237,7 +237,7 @@ class TestMp4Output:
         output_path = tmp_path / "out.mp4"
         height, width = arrays[0].shape[:2]
 
-        video._write_mp4(frames, output_path, fps=10.0, frame_size=(width, height))
+        video_io.write_mp4(frames, output_path, fps=10.0, frame_size=(width, height))
 
         decoded = [
             np.asarray(f.convert("RGB")) for f, _ in video_io.iter_frames(output_path)
@@ -256,7 +256,7 @@ class TestMp4Output:
         frames = (Image.fromarray(arr, mode="RGB") for _ in range(3))
         output_path = tmp_path / "odd.mp4"
 
-        video._write_mp4(frames, output_path, fps=10.0, frame_size=(17, 15))
+        video_io.write_mp4(frames, output_path, fps=10.0, frame_size=(17, 15))
 
         decoded = [f for f, _ in video_io.iter_frames(output_path)]
         assert len(decoded) == 3
