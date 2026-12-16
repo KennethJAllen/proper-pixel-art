@@ -275,7 +275,7 @@ All tuning lives in the config object (see [Configuration file](#configuration-f
 `pixelate` returns a `PixelateResult` with:
 
 - `image` — the true-resolution PIL image.
-- `mesh` — the detected `(lines_x, lines_y)` pixel-grid coordinates.
+- `mesh` — the detected `(lines_x, lines_y)` pixel-grid boundaries. Each cell covers `[x0, x1) × [y0, y1)`. The last boundaries equal the full scaled width and height.
 - `pixel_width` — the input-image pixel width used (detected or configured).
 - `upscale_factor` — the internal upscale factor `mesh`/`pixel_width` are expressed in; divide by it for original-image coordinates.
 
@@ -334,11 +334,9 @@ Here's a step-by-step overview, applied to this GPT-4o-generated blob:
 
 <img src="https://raw.githubusercontent.com/KennethJAllen/proper-pixel-art/main/assets/blob/zoom.png" width="80%" alt="The blob is noisy."/>
 
-1) Trim the edges of the image and replace mostly-transparent pixels (alpha below 50%) with a background color.
-    - This is to work around some issues with models such as GPT-4o not giving a perfectly transparent background.
+1) Upscale by a factor of 2 using nearest neighbor to help identify the pixel mesh.
 
-2) Upscale by a factor of 2 using nearest neighbor.
-    - This can help identify the correct pixel mesh.
+2) Replace mostly transparent pixels with a background color for detection. Ignore a narrow border when computing edges and gradients to suppress artifacts. The mesh still covers the entire image.
 
 3) Find edges of the pixel art using [Canny edge detection](https://docs.opencv.org/4.x/da/d22/tutorial_py_canny.html).
 
@@ -358,7 +356,7 @@ Here's a step-by-step overview, applied to this GPT-4o-generated blob:
 
 7) Process the colors with one of two methods, selected by `colors.method` (`--color-method`): `palette` quantizes the original image to a small number of colors (see the `--colors` tuning note above), while `dominant` (the default) preserves the original colors.
 
-8) In each cell specified by the mesh, choose a representative color for the pixel: the most common quantized color (palette method) or the dominant color by offset binning (dominant method). Recreate the original image with one pixel per cell. With the dominant method, near-duplicate output colors are then merged (agglomerative clustering with a distance cutoff) so flat areas collapse to a single color.
+8) In each cell specified by the mesh, choose a representative color for the pixel: the most common quantized color among opaque samples (palette method) or the dominant color by offset binning (dominant method). Recreate the original image with one pixel per cell. With the dominant method, near-duplicate output colors are then merged (agglomerative clustering with a distance cutoff) so flat areas collapse to a single color.
 
     - Result upscaled by a factor of $20 \times$ using nearest neighbor.
 

@@ -18,10 +18,24 @@ from PIL import Image, ImageDraw, ImageOps
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from proper_pixel_art import PixelateConfig, pixelate  # noqa: E402
+from proper_pixel_art import PixelateConfig, PixelateResult, pixelate, utils  # noqa: E402
 from tests.cases import PIXELATE_PNG_CASES  # noqa: E402
 
 OUTPUT_DIR = ROOT / "tests" / "outputs"
+
+
+def mesh_preview(source: Image.Image, result: PixelateResult) -> Image.Image:
+    """Draw at preview size so downscaling cannot erase one-pixel lines."""
+    preview = ImageOps.contain(
+        source.convert("RGBA"), (384, 384), Image.Resampling.NEAREST
+    )
+    xs, ys = result.mesh
+    scale = result.upscale_factor
+    lines = (
+        [round(x * preview.width / (scale * source.width)) for x in xs],
+        [round(y * preview.height / (scale * source.height)) for y in ys],
+    )
+    return utils.overlay_mesh_lines(preview, lines)
 
 
 def comparison(images):
@@ -66,24 +80,26 @@ def main() -> None:
             img,
             config=PixelateConfig.from_dict(params["config"]),
             intermediate_dir=out_dir,
-        ).image
-        result.save(out_dir / "result.png")
+        )
+        result.image.save(out_dir / "result.png")
         baseline = args.baseline_dir / name / "result.png"
         previous = Image.open(baseline) if baseline.exists() else None
         comparison(
             [
                 ("Input", img),
                 ("Previous" if previous else "No baseline", previous),
-                ("Current", result),
-                ("Mesh", Image.open(out_dir / "mesh.png")),
+                ("Current", result.image),
+                ("Mesh", mesh_preview(img, result)),
             ]
         ).save(out_dir / "comparison.png")
-        print(f"  wrote {out_dir / 'result.png'} ({result.width}x{result.height})")
+        print(
+            f"  wrote {out_dir / 'result.png'} ({result.image.width}x{result.image.height})"
+        )
 
     print(
         f"\nRegenerated {len(PIXELATE_PNG_CASES)} case(s) in "
         f"{args.output_dir}/. "
-        "Compare them by eye against the committed examples in assets/."
+        "Review comparison.png in each directory."
     )
 
 

@@ -31,8 +31,10 @@ visualizations into the gitignored `tests/outputs/{name}/`:
 uv run python scripts/gen_outputs.py
 ```
 
-Compare `tests/outputs/{name}/` by eye against the committed example in
-`assets/{name}/`. Nothing is committed — `assets/` stays as-is.
+Review `tests/outputs/{name}/comparison.png` alongside the full-size results.
+For a previous revision as the baseline, use `--baseline-dir`. See the
+[benchmark instructions](../tests/MESH_BENCHMARK.md) for reconstruction,
+geometry, and performance checks. The reference assets stay frozen.
 
 ### Add a new case
 
