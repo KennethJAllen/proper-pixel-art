@@ -234,7 +234,9 @@ Two extra options apply to video/GIF inputs (they are ignored for images):
 
 GIF input is decoded with full frame compositing (variable-size delta frames, per-frame durations, and transparency are preserved). GIF output uses a single global palette.
 
-MP4 output is encoded near-losslessly (libx264 at CRF 1) via [PyAV](https://pyav.org/), whose wheels bundle the FFmpeg libraries — so quality doesn't depend on what's installed on your machine. Note for anyone redistributing a bundled app: PyAV's wheels ship a GPL build of FFmpeg.
+GIF delays are rounded cumulatively to 10 ms ticks for video inputs. GIF supports at most 100 distinct frames per second with a positive delay. Players may impose longer minimum delays.
+
+MP4 output has no alpha channel. Choose GIF for binary transparency. MP4 output is encoded near-losslessly (libx264 at CRF 1) via [PyAV](https://pyav.org/), whose wheels bundle the FFmpeg libraries — so quality doesn't depend on what's installed on your machine. Note for anyone redistributing a bundled app: PyAV's wheels ship a GPL build of FFmpeg.
 
 ### Python API
 

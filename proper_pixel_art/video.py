@@ -126,6 +126,8 @@ def compute_video_mesh(
     Returns:
         Tuple of (mesh, upscale_factor used)
     """
+    if not frames or any(frame.size != frames[0].size for frame in frames):
+        raise ValueError("Mesh detection requires frames of the same size")
     greys = _scaled_greys(frames, upscale_factor, mesh_config)
     aggregated = aggregate_edge_maps(
         greys,
@@ -513,6 +515,10 @@ def pixelate_video(
             "Results may not look as expected with --transparent."
         )
 
+    if cfg.transparent_background and output_format == "mp4":
+        logger.warning(
+            "MP4 output has no alpha channel. Use GIF to preserve transparency."
+        )
     info = video_io.probe(input_path)
 
     # Pass 1: sample frames, then make all global decisions from them
@@ -551,6 +557,7 @@ def pixelate_video(
             desc="Processing frames",
             unit="frame",
         ):
+            info.check_frame(frame)
             durations.append(duration)
             yield pipeline.process(frame)
 
@@ -564,6 +571,8 @@ def pixelate_video(
                 output_path, input_path, f"_{width}x{height}", output_format
             )
         output_path.parent.mkdir(parents=True, exist_ok=True)
+        if not info.exact_count:  # OpenCV input has a constant frame rate.
+            durations = video_io.gif_delays(len(frames), info.fps)
         _write_gif(frames, output_path, durations, color_config=cfg.colors)
     else:
         frames_iter = processed_frames()

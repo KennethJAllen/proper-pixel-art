@@ -28,6 +28,14 @@ class VideoInfo:
     size: tuple[int, int]  # (width, height)
     exact_count: bool
 
+    def __post_init__(self):
+        if min(self.size) <= 0:
+            raise ValueError(f"Invalid video dimensions {self.size}")
+
+    def check_frame(self, frame: Image.Image) -> None:
+        if frame.size != self.size:
+            raise ValueError(f"Expected video frame size {self.size}, got {frame.size}")
+
 
 def _is_gif(path: Path) -> bool:
     if path.suffix.lower() == ".gif":
@@ -121,40 +129,31 @@ def iter_frames(path: Path) -> Iterator[tuple[Image.Image, int]]:
 def read_sample_frames(
     path: Path, num_samples: int, info: VideoInfo | None = None
 ) -> list[Image.Image]:
-    """
-    Collect up to ``num_samples`` evenly-spaced RGBA frames in one sequential pass.
+    """Sample evenly, repeating the pass if the advertised frame count is wrong.
 
-    The spacing is based on the probed frame count; if that count is a codec
-    over-estimate, fewer frames are returned (whatever was actually decodable).
-    If the count is unknown or an under-estimate, all frames are read and the
-    sample is drawn evenly from the decoded frames.
-
-    Args:
-        path: Path to the video/GIF file
-        num_samples: Number of frames to sample
-        info: Already-probed metadata for ``path``; pass it to avoid a second
-            probe pass (probing a GIF walks every frame for durations).
+    An extra sequential decode keeps memory bounded even for unindexed inputs.
     """
-    if info is None:
-        info = probe(path)
     if num_samples < 1:
         raise ValueError(f"num_samples must be >= 1, got {num_samples}")
-
-    if info.n_frames > 0:
-        num_samples = min(num_samples, info.n_frames)
-        targets = set(np.linspace(0, info.n_frames - 1, num_samples, dtype=int))
-        samples = [
-            frame
-            for index, (frame, _) in enumerate(iter_frames(path))
-            if index in targets
-        ]
-        if samples:
+    info = info or probe(path)
+    count = max(0, info.n_frames)
+    for _ in range(2):
+        targets = set(np.linspace(0, count - 1, min(count, num_samples), dtype=int))
+        samples = []
+        decoded = 0
+        for decoded, (frame, _) in enumerate(iter_frames(path), start=1):
+            info.check_frame(frame)
+            if decoded - 1 in targets:
+                samples.append(frame)
+        if decoded == 0:
+            raise ValueError(f"Could not read any frames from {path}")
+        if decoded == count:
             return samples
+        count = decoded
+    raise ValueError(f"Frame count changed while reading {path}")
 
-    # Unknown/bad frame count: decode everything and sample evenly after the fact.
-    frames = [frame for frame, _ in iter_frames(path)]
-    if not frames:
-        raise ValueError(f"Could not read any frames from {path}")
-    num_samples = min(num_samples, len(frames))
-    indices = np.unique(np.linspace(0, len(frames) - 1, num_samples, dtype=int))
-    return [frames[i] for i in indices]
+
+def gif_delays(frame_count: int, fps: float) -> list[int]:
+    """Round cumulative timestamps to GIF ticks, preserving elapsed time."""
+    ticks = [round(i * 100 / fps) for i in range(frame_count + 1)]
+    return [10 * max(1, b - a) for a, b in zip(ticks, ticks[1:], strict=False)]
