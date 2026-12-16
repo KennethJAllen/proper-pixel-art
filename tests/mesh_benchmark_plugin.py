@@ -109,7 +109,7 @@ def pytest_sessionfinish(session, exitstatus):
             json.dumps(
                 dict(
                     corpus_version=CORPUS_VERSION,
-                    metrics_version=2,
+                    metrics_version=3,
                     exitstatus=int(exitstatus),
                     weights=weights,
                     **summarize(results, weights),

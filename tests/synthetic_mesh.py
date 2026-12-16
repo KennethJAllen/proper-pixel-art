@@ -100,24 +100,16 @@ BOUNDARY_TOLERANCE = 0.5
 METRICS = ("width", "dimensions", "boundaries", "all")
 
 
-def expected_mesh(image_size, pixel_width, scale, crop, source_offset=(0, 0)):
-    """Construction grid in cropped detector coordinates, including partial cells.
-
-    Match the detector's [0, size - 1] outer-line convention. Synthetic offset
-    cropping precedes scaling; the detector's crop is measured AFTER scaling.
-    The oracle is independent of detected lines, estimates, and gradient peaks.
-    """
+def expected_mesh(image_size, pixel_width, scale, source_offset=(0, 0)):
+    """Construction grid in full scaled coordinates, including partial cells."""
     axes = []
     for size, offset in zip(image_size, source_offset, strict=True):
-        last = size * scale - 2 * crop - 1
-        if last <= 0:
-            raise ValueError("Image is too small for the detector crop")
         interior = [
-            (boundary - offset) * scale - crop
+            (boundary - offset) * scale
             for boundary in range(pixel_width, offset + size, pixel_width)
-            if 0 < (boundary - offset) * scale - crop < last
+            if boundary > offset
         ]
-        axes.append([0, *interior, last])
+        axes.append([0, *interior, size * scale])
     return axes
 
 
@@ -230,7 +222,7 @@ def markdown_summary(results, weights):
         for metric in METRICS
     }
     lines = [
-        f"## Synthetic mesh benchmark (corpus v{CORPUS_VERSION}, metrics v2)",
+        f"## Synthetic mesh benchmark (corpus v{CORPUS_VERSION}, metrics v3)",
         "",
         f"Exact source-width recovery: **{counts['width']}/{len(results)} passed**.",
         f"Mesh dimensions: **{counts['dimensions']}/{len(results)} passed**. "

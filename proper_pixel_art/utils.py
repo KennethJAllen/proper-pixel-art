@@ -23,18 +23,6 @@ def build_output_path(
     return out_path / f"{input_path.stem}{stem_suffix}.{ext}"
 
 
-def crop_border(image: Image.Image, num_pixels: int = 1) -> Image.Image:
-    """
-    Crop the border of an image by a few pixels.
-    Sometimes when requesting an image from GPT-4o with a transparent background,
-    the border pixels will not be transparent, so just remove them.
-    """
-    width, height = image.size
-    box = (num_pixels, num_pixels, width - num_pixels, height - num_pixels)
-    cropped = image.crop(box)
-    return cropped
-
-
 def overlay_mesh_lines(
     image: Image.Image,
     mesh: Mesh,
@@ -52,9 +40,11 @@ def overlay_mesh_lines(
 
     w, h = canvas.size
     for x in lines_x:
+        x = min(x, w - 1)
         draw.line([(x, 0), (x, h)], fill=(*line_color, 255), width=line_width)
 
     for y in lines_y:
+        y = min(y, h - 1)
         draw.line([(0, y), (w, y)], fill=(*line_color, 255), width=line_width)
 
     return canvas

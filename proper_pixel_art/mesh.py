@@ -57,10 +57,9 @@ def detect_mesh_lines(edges: np.ndarray, mesh_config: MeshConfig | None = None) 
     )
 
     height, width = edges.shape
-    # Include the sides of the image in lines since they aren't detected by the Hough transform
-    lines_x, lines_y = [0, width - 1], [0, height - 1]
+    lines_x, lines_y = [], []
     if hough_lines is None:
-        return lines_x, lines_y
+        return [0, width], [0, height]
 
     angle_threshold_deg = mesh_config.angle_threshold_deg
     # Loop over all detected lines, only keep the ones that are close to vertical or horizontal.
@@ -73,10 +72,15 @@ def detect_mesh_lines(edges: np.ndarray, mesh_config: MeshConfig | None = None) 
         elif angle < np.deg2rad(angle_threshold_deg):
             lines_y.append(round((y1 + y2) / 2))
 
-    # Finally cluster the lines so they aren't too close to each other
-    clustered_lines_x = cluster_lines(lines_x, threshold=mesh_config.cluster_threshold)
-    clustered_lines_y = cluster_lines(lines_y, threshold=mesh_config.cluster_threshold)
-    return clustered_lines_x, clustered_lines_y
+    def bounded(lines: Lines, end: int) -> Lines:
+        # Outer boundaries are exclusive coverage limits. Keep them pinned
+        # even if a noisy edge lands within clustering distance.
+        interior = cluster_lines(
+            [v for v in lines if 0 < v < end], mesh_config.cluster_threshold
+        )
+        return [0, *interior, end]
+
+    return bounded(lines_x, width), bounded(lines_y, height)
 
 
 def get_pixel_width(
@@ -295,35 +299,18 @@ def homogenize_lines(
         )
         min_strength = mesh_config.snap_strength_threshold * float(profile.mean())
 
-    section_widths = np.diff(lines)
-    complete_lines = lines[:-1]
-    for index, section_width in enumerate(section_widths):
+    complete_lines = [lines[0]]
+    for left, right in zip(lines, lines[1:], strict=False):
         num_pixels = _gap_pixel_count(
-            section_width, pixel_width, mesh_config.split_leftover_fraction
+            right - left, pixel_width, mesh_config.split_leftover_fraction
         )
-        line_start = lines[index]
-        # A section too narrow to hold one pixel drops its anchor line entirely;
-        # otherwise the anchor is kept as-is and only the interior lines snap.
-        section_lines: Lines = []
-        if num_pixels > 0:
-            section_lines = [
-                line_start,
-                *_partition_gap(
-                    line_start,
-                    lines[index + 1],
-                    num_pixels,
-                    profile,
-                    window,
-                    min_strength,
-                    snap,
-                ),
-            ]
-        # Replace the start index in completed lines with list of new line coordinates
-        # Everything will be unpacked after to maintain indexes
-        complete_lines[index] = section_lines
-
-    complete_lines = [line for sublist in complete_lines for line in sublist]
-    # Add last line back in because it was excluded earlier
+        if num_pixels == 0:
+            continue
+        if left != lines[0]:
+            complete_lines.append(left)
+        complete_lines.extend(
+            _partition_gap(left, right, num_pixels, profile, window, min_strength, snap)
+        )
     complete_lines.append(lines[-1])
 
     if snap and len(complete_lines) >= 2:
@@ -339,37 +326,23 @@ def homogenize_lines(
     return complete_lines
 
 
-def compute_grey(
-    img: Image.Image,
-    mesh_config: MeshConfig | None = None,
-) -> np.ndarray:
-    """
-    Crop the border and return the alpha-clamped grayscale array that edge
-    detection and gradient profiles are computed from, so both live in the
-    same coordinate space.
-    """
-    mesh_config = mesh_config or MeshConfig()
-    # Crop border and zero out mostly transparent pixels from alpha.
-    # The grayscale clamp here only suppresses transparent-edge noise before edge
-    # detection, so it intentionally uses the default alpha threshold rather than
-    # color_config.alpha_threshold (which governs the final downsample step).
-    cropped_img = utils.crop_border(img, num_pixels=mesh_config.crop_border_pixels)
-    grey_img = colors.clamp_alpha(cropped_img, mode="L")
-    return np.array(grey_img)
+def compute_grey(img: Image.Image, mesh_config: MeshConfig | None = None) -> np.ndarray:
+    """Clamp transparent noise using the detector's fixed alpha threshold."""
+    return np.asarray(colors.clamp_alpha(img, mode="L"))
 
 
-def compute_gradient_profiles(grey: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """
-    Compute 1-D gradient projection profiles from a grayscale image.
+def _detection_crop(grey: np.ndarray, config: MeshConfig) -> int:
+    """Keep a usable detector area on small images, even on scale-1 fallback."""
+    return min(config.crop_border_pixels, max(0, (min(grey.shape) - 3) // 2))
 
-    Central-difference gradient magnitude summed along each axis: the x-profile
-    is the per-column sum of horizontal gradient magnitude (peaks at vertical
-    pixel boundaries) and the y-profile the per-row sum of vertical gradient
-    magnitude. Ends are zero-padded so profile indices match image coordinates.
 
-    Returns:
-        (profile_x, profile_y) as float64 arrays of length width and height
-    """
+def compute_gradient_profiles(
+    grey: np.ndarray, crop: int = 0
+) -> tuple[np.ndarray, np.ndarray]:
+    """Project central differences, excluding noisy borders from evidence only."""
+    if crop:
+        px, py = compute_gradient_profiles(grey[crop:-crop, crop:-crop])
+        return np.pad(px, crop), np.pad(py, crop)
     g = grey.astype(np.float64)
     height, width = g.shape
     profile_x = np.zeros(width)
@@ -461,8 +434,7 @@ def estimate_axis_width(
     Estimate the pixel width along a single axis.
 
     Prefers the Hough gap median when the axis has enough detected gaps for a
-    stable estimate (border lines are always seeded, so the count is interior
-    gaps plus one); otherwise falls back to the profile peak-spacing estimate,
+    stable estimate (only gaps between interior detections count); otherwise falls back to the profile peak-spacing estimate,
     then to the autocorrelation estimate. ``peak_estimate`` and
     ``auto_estimate`` are the precomputed
     :func:`estimate_width_from_profile` / :func:`estimate_width_by_autocorrelation`
@@ -470,6 +442,8 @@ def estimate_axis_width(
     can reuse them elsewhere. Returns None when no estimator produces a width.
     """
     mesh_config = mesh_config or MeshConfig()
+    # A clipped outer cell is coverage, not evidence of a period.
+    lines = lines[1:-1]
     num_gaps = max(len(lines) - 1, 0)
     if num_gaps >= mesh_config.profile_width_min_gaps:
         return get_pixel_width(
@@ -658,8 +632,12 @@ def edges_from_grey(
         pipeline itself only uses the closed ones.
     """
     mesh_config = mesh_config or MeshConfig()
-    edges = cv2.Canny(grey, *mesh_config.canny_thresholds)
+    crop = _detection_crop(grey, mesh_config)
+    interior = grey[crop:-crop, crop:-crop] if crop else grey
+    edges = cv2.Canny(interior, *mesh_config.canny_thresholds)
     closed_edges = close_edges(edges, kernel_size=mesh_config.closure_kernel_size)
+    if crop:
+        return np.pad(edges, crop), np.pad(closed_edges, crop)
     return edges, closed_edges
 
 
@@ -694,6 +672,8 @@ def compute_mesh_from_edges(
         coordinates.
     """
     mesh_config = mesh_config or MeshConfig()
+    if intermediate_dir is not None:
+        intermediate_dir.mkdir(parents=True, exist_ok=True)
     mesh_initial = detect_mesh_lines(closed_edges, mesh_config)
 
     # Align anchors with gradient evidence before estimating the width from
@@ -721,10 +701,12 @@ def compute_mesh_from_edges(
         width_y = estimate_axis_width(lines_y, peak_y, auto_y, mesh_config)
         pixel_width = resolve_pixel_width(width_x, width_y, mesh_config)
         if pixel_width is None:
-            # Last resort: pooled gap median across both axes (border lines
-            # are always seeded, so there is at least one gap per axis).
-            pixel_width = get_pixel_width(
-                mesh_initial, trim_outlier_fraction=mesh_config.trim_outlier_fraction
+            # Pool sparse interior gaps. With no evidence use one cell.
+            interior = [lines_x[1:-1], lines_y[1:-1]]
+            pixel_width = (
+                get_pixel_width(interior, mesh_config.trim_outlier_fraction)
+                if any(len(axis) >= 2 for axis in interior)
+                else max(closed_edges.shape)
             )
         if mesh_config.validate_width and score_image is not None and pixel_width >= 2:
             candidates = [
@@ -811,9 +793,10 @@ def compute_mesh(
     mesh_config = mesh_config or MeshConfig()
     grey = compute_grey(img, mesh_config=mesh_config)
     edges, closed_edges = edges_from_grey(grey, mesh_config=mesh_config)
-    profiles = compute_gradient_profiles(grey)
+    profiles = compute_gradient_profiles(grey, _detection_crop(grey, mesh_config))
 
     if intermediate_dir is not None:
+        intermediate_dir.mkdir(parents=True, exist_ok=True)
         edges_img = Image.fromarray(edges, mode="L")
         edges_img.save(intermediate_dir / "edges.png")
 

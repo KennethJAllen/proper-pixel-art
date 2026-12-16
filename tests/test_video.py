@@ -572,3 +572,12 @@ class TestColorMergeConsistency:
         }
         assert len(background_like) == 1
         assert background_like <= shared
+
+
+def test_video_mesh_uses_full_scaled_coordinates():
+    frame = Image.new("RGBA", (32, 24), "red")
+    lines, factor = video.compute_video_mesh([frame], pixel_width=4)
+    assert lines == (
+        [i * factor for i in range(0, 33, 4)],
+        [i * factor for i in range(0, 25, 4)],
+    )

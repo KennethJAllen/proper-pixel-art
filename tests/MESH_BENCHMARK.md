@@ -31,13 +31,13 @@ widths 4, 6, 9, and 13; the other families use widths 6 and 10. Retained images
 are byte-for-byte identical to their corpus-v1 counterparts: filtering happens
 after replaying the original RNG sequence. Scores across corpus versions are
 not directly comparable because the evaluated population changed.
-Metrics v2 adds independent geometry checks; the old width diagnostic remains
-unchanged. Each case computes all three metrics before asserting, so a width
+Metrics v3 measures geometry in full scaled coordinates. The width diagnostic
+remains unchanged. Each case computes all three metrics before asserting, so a width
 failure cannot prevent geometry measurements. A case passes only if all three
 metrics pass, but CI remains advisory:
 
 - **Width:** exact construction width in source-image pixels.
-- **Dimensions:** exact column/row counts for the cropped latent grid, including
+- **Dimensions:** exact column/row counts for the full latent grid, including
   partial cells. Counts are derived from construction geometry, not hardcoded to
   16 by 12 after cropping.
 - **Boundaries:** one-to-one matching of interior detected/expected lines within
@@ -45,19 +45,19 @@ metrics pass, but CI remains advisory:
   requires no missed or extra boundaries on either axis. This tolerance is an
   explicit localization allowance, not fitted to make current outputs pass.
 
-The oracle transforms original grid boundaries using the synthetic crop offset
-(`x=2, y=1` for the offset family), the actual detector scale (including fallback),
-and the configured detector crop, which occurs after scaling. It uses the
-existing detector's outer-line convention `[0, cropped_size - 1]`, excluding
-interior boundaries coincident with those outer lines. That convention is not a
-claim that the pipeline retains every source border pixel.
+The oracle transforms the construction grid by the input crop offset
+(`x=2, y=1` for the offset family) and the actual detector scale. The detector
+ignores the configured border for evidence only. The mesh covers the complete
+scaled image, from zero through the exclusive width and height. Metrics v2
+used cropped coordinates and an inclusive final index. Compare geometry
+scores only within a metrics version.
 
 Matching maximizes the number of one-to-one matches, then minimizes total
 localization error. Extra lines cannot inflate recall without reducing precision.
 The JSON includes per-axis precision, recall, missing/extra coordinates, and mean
 and maximum displacement of matched lines in source pixels. Coordinates in
-`expected_lines`, `detected_lines`, and missing/extra lists are in the cropped,
-scaled detector space. Matched displacement alone can hide misses, so always read
+`expected_lines`, `detected_lines`, and missing/extra lists are in full
+scaled image space. Matched displacement alone can hide misses, so always read
 it alongside missing/extra counts. Outer-extent displacement is reported separately.
 
 Different reported widths can produce identical meshes: they should then have

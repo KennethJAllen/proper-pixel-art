@@ -257,3 +257,30 @@ class TestDownsampleMatchesReference:
         _assert_equal_modulo_mode_ties(
             result_p, result_rgb, np.asarray(image_p.convert("RGB")), mesh_lines
         )
+
+
+def test_roundtrip_restores_detection_crop_and_covers_last_pixel(tmp_path):
+    original = (np.indices((12, 16)).sum(axis=0) % 2 * 255).astype(np.uint8)
+    image = Image.fromarray(original).resize((64, 48), Image.Resampling.NEAREST)
+    debug = tmp_path / "missing" / "debug"
+    for crop in (0, 2, 5):
+        config = PixelateConfig.from_dict({"mesh": {"crop_border_pixels": crop}})
+        result = pixelate(image, config, debug)
+        assert result.image.size == (16, 12)
+        np.testing.assert_array_equal(np.asarray(result.image.convert("L")), original)
+        for axis, size in zip(result.mesh, image.size, strict=True):
+            assert axis[0] == 0
+            assert axis[-1] == size * result.upscale_factor
+            assert np.all(np.diff(axis) > 0)
+        with Image.open(debug / "mesh.png") as overlay:
+            assert overlay.size == (128, 96)
+            assert overlay.getpixel((result.mesh[0][2], 3)) == (255, 0, 0, 255)
+            assert overlay.getpixel((127, 95)) == (255, 0, 0, 255)
+
+
+def test_tiny_and_featureless_images_are_one_cell():
+    for size in ((1, 1), (1, 7), (2, 2), (3, 3), (4, 4), (5, 5), (128, 16)):
+        result = pixelate(Image.new("RGB", size, "red"))
+        assert result.mesh == ([0, size[0]], [0, size[1]])
+        assert result.image.size == (1, 1)
+        assert result.image.getpixel((0, 0)) == (255, 0, 0, 255)

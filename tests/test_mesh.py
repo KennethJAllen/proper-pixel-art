@@ -217,14 +217,14 @@ def test_estimate_width_by_autocorrelation_degenerate_profiles():
 
 def test_estimate_axis_width_prefers_hough_gaps():
     """With enough gaps the Hough median wins even against a profile."""
-    lines = [0, 10, 20, 30, 40, 50]  # 5 gaps of 10
+    lines = [0, 3, 13, 23, 33, 43, 53, 55]  # 5 interior gaps of 10
     # Precomputed profile estimate would say 7; Hough gaps still win.
     assert mesh.estimate_axis_width(lines, 7, None, MeshConfig()) == 10
 
 
 def test_estimate_axis_width_falls_back_to_profile():
     """Too few gaps -> profile peak estimate (autocorrelation only if no peak)."""
-    lines = [0, 50]
+    lines = [0, 10, 20, 30, 40, 50]  # only 3 interior gaps
     assert mesh.estimate_axis_width(lines, 7, 5, MeshConfig()) == 7
     assert mesh.estimate_axis_width(lines, 7, None, MeshConfig()) == 7
     assert mesh.estimate_axis_width(lines, None, 5, MeshConfig()) == 5
