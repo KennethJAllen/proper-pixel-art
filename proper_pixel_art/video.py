@@ -323,7 +323,9 @@ class FramePipeline:
 
         return Image.fromarray(out, mode="RGBA")
 
-    def _pick_transparency_color(self, sample_frames: list[Image.Image]) -> colors.RGB:
+    def _pick_transparency_color(
+        self, sample_frames: list[Image.Image]
+    ) -> colors.RGB | None:
         """Most common boundary color across the downsampled sample frames,
         decided once so every frame clears the same background color."""
         boundary_counts: Counter = Counter()
@@ -333,11 +335,7 @@ class FramePipeline:
             # because transparency is applied after merging there too.
             if self.color_merger is not None:
                 small_img = self.color_merger.apply(small_img)
-            small = np.asarray(small_img.convert("RGB"))
-            boundary = np.concatenate(
-                [small[0], small[-1], small[1:-1, 0], small[1:-1, -1]]
-            )
-            boundary_counts.update(map(tuple, boundary))
+            boundary_counts.update(colors.boundary_counts(small_img))
         return boundary_counts.most_common(1)[0][0]
 
     def process(self, frame: Image.Image) -> Image.Image:

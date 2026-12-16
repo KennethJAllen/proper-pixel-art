@@ -94,6 +94,15 @@ def downsample_quantized(
     cid = cell_map.cell_id[valid].astype(np.int64)
     idx = palette_idx[valid].astype(np.int64)
 
+    transparent = cell_map.cell_sizes == 0
+    if alpha is not None:
+        opaque = alpha[valid] >= color_config.alpha_threshold
+        transparent = _transparent_cells(
+            cid, opaque, cell_map, color_config.transparency_majority_fraction
+        )
+        # The temporary clamping color must never win an opaque cell.
+        cid, idx = cid[opaque], idx[opaque]
+
     n_colors = len(palette_rgb)
     counts = np.bincount(
         cid * n_colors + idx, minlength=cell_map.n_cells * n_colors
@@ -104,15 +113,7 @@ def downsample_quantized(
     out[:, :3] = palette_rgb[mode]
     out[:, 3] = 255
 
-    if alpha is not None:
-        transparent = _transparent_cells(
-            cid,
-            alpha[valid] >= color_config.alpha_threshold,
-            cell_map,
-            color_config.transparency_majority_fraction,
-        )
-        out[transparent] = 0
-    out[cell_map.cell_sizes == 0] = 0
+    out[transparent] = 0
     return out.reshape(*cell_map.out_shape, 4)
 
 

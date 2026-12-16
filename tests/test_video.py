@@ -581,3 +581,15 @@ def test_video_mesh_uses_full_scaled_coordinates():
         [i * factor for i in range(0, 33, 4)],
         [i * factor for i in range(0, 25, 4)],
     )
+
+
+def test_video_transparent_border_preserves_black_sprite():
+    frame = Image.new("RGBA", (32, 32))
+    frame.paste("black", (8, 8, 24, 24))
+    lines = list(range(0, 33, 8))
+    pipeline = video.FramePipeline(
+        (lines, lines), 1, frame.size, [frame], transparent_background=True
+    )
+    result = pipeline.process(frame)
+    assert result.getpixel((0, 0))[3] == 0
+    assert result.getpixel((1, 1)) == (0, 0, 0, 255)

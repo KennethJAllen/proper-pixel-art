@@ -358,23 +358,19 @@ def palette_img(
     return quantized_img
 
 
-def most_common_boundary_color(image: Image.Image) -> RGB:
-    """
-    Return the exact RGB color that occurs most on the image boundary.
-    """
-    image_rgb = image.convert("RGB")
-    w, h = image_rgb.size
+def boundary_counts(image: Image.Image) -> Counter[RGB | None]:
+    """Count each border pixel once. None represents existing transparency."""
+    rgba = np.asarray(image.convert("RGBA"))
+    if min(image.size) == 1:
+        boundary = rgba.reshape(-1, 4)
+    else:
+        boundary = np.concatenate((rgba[0], rgba[-1], rgba[1:-1, 0], rgba[1:-1, -1]))
+    return Counter((int(r), int(g), int(b)) if a else None for r, g, b, a in boundary)
 
-    # top and bottom rows
-    top = list(image_rgb.crop((0, 0, w, 1)).get_flattened_data())
-    bottom = list(image_rgb.crop((0, h - 1, w, h)).get_flattened_data())
-    # left and right columns (excluding corners)
-    left = [image_rgb.getpixel((0, y)) for y in range(1, h - 1)]
-    right = [image_rgb.getpixel((w - 1, y)) for y in range(1, h - 1)]
 
-    counts = Counter(top + bottom + left + right)
-    mode_color = counts.most_common(1)[0][0]
-    return mode_color  # (R, G, B)
+def most_common_boundary_color(image: Image.Image) -> RGB | None:
+    """Return None when the background is already transparent."""
+    return boundary_counts(image).most_common(1)[0][0]
 
 
 def apply_background_transparency(
@@ -401,4 +397,9 @@ def make_background_transparent(image: Image.Image) -> Image.Image:
     Note: This sets transparency for ALL pixels matching the boundary color,
     not just boundary pixels (no flood fill).
     """
-    return apply_background_transparency(image, most_common_boundary_color(image))
+    background = most_common_boundary_color(image)
+    return (
+        image
+        if background is None
+        else apply_background_transparency(image, background)
+    )
