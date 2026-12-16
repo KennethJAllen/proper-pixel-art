@@ -25,6 +25,9 @@ jobs:
           python-version: "3.12"
       - name: Install dependencies
         run: uv sync --locked
+      - name: Report reconstruction quality
+        continue-on-error: true
+        run: uv run python -m tests.reconstruction >> "$GITHUB_STEP_SUMMARY"
       - name: Evaluate synthetic meshes
         continue-on-error: true
         run: uv run pytest tests/test_mesh_benchmark.py --run-mesh-benchmark --mesh-report-dir=mesh-report -q --tb=short

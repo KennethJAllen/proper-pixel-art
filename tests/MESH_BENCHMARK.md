@@ -114,3 +114,34 @@ environment. Changing RNG loop order changes the generated images; preserve the
 original RNG stream and introduce a new corpus version for generator changes. The original known
 texture regressions remain advisory here; promote agreed supported behavior to
 ordinary regression tests when fixing it.
+
+## End-to-end reconstruction and performance
+
+Run the following commands with the same lockfile and hardware for each revision.
+
+```sh
+uv run python -m tests.reconstruction --json /tmp/reconstruction.json
+uv run python scripts/benchmark.py
+```
+
+The reconstruction report runs both color methods through the public image API.
+It disables dominant-color merging and allows 256 palette entries to isolate
+sampling errors. It compares full-image boundaries in scaled coordinates,
+including the exclusive right and bottom endpoints. Exact RGB is the fraction
+of mutually visible pixels matching all channels, MAE is mean absolute channel
+error (0–255), and alpha is the fraction of exact alpha matches. A dash means
+sizes disagree or no pixels are jointly visible. Inspect size and alpha alongside
+RGB. The flat image has no identifiable spacing and a one-cell target.
+The extra stress cases are separate from the weighted mesh corpus.
+
+The performance script runs each case in a fresh process on Linux or macOS.
+It prints JSON lines with elapsed seconds, peak process RSS in MiB (including
+setup), and throughput for a 12-frame 512×512 GIF converted to MP4. Timings
+exclude fixture preparation. Select one probe with e.g. `--case 512`. The
+2048 probe can require several GiB. These measurements are advisory.
+
+For a visual comparison, run `uv run python scripts/gen_outputs.py --output-dir /tmp/before`
+on the base revision with the comparison tooling installed. On the candidate
+run `uv run python scripts/gen_outputs.py --baseline-dir /tmp/before`.
+Each case's comparison.png shows input, previous result, current result, and
+mesh. Without a baseline directory the frozen examples are used where available.
