@@ -277,3 +277,34 @@ def test_pixelate_from_dict_matches_dataclass_config(assets):
         ),
     )
     assert np.array_equal(np.array(via_dict.image), np.array(via_dataclass.image))
+
+
+@pytest.mark.parametrize(
+    ("data", "field"),
+    [
+        ({"mesh": {"crop_border_pixels": -1}}, "crop_border_pixels"),
+        ({"mesh": {"closure_kernel_size": 0}}, "closure_kernel_size"),
+        ({"mesh": {"canny_thresholds": [200, 50]}}, "canny_thresholds"),
+        ({"mesh": {"trim_outlier_fraction": 0.8}}, "trim_outlier_fraction"),
+        ({"mesh": {"split_leftover_fraction": 0}}, "split_leftover_fraction"),
+        (
+            {"mesh": {"snap_strength_threshold": float("nan")}},
+            "snap_strength_threshold",
+        ),
+        ({"mesh": {"hough": {"rho": 0}}}, "rho"),
+        ({"colors": {"alpha_threshold": 256}}, "alpha_threshold"),
+        (
+            {"colors": {"transparency_majority_fraction": -1}},
+            "transparency_majority_fraction",
+        ),
+        ({"colors": {"thumbnail_size": [100, 0]}}, "thumbnail_size"),
+        ({"colors": {"background_candidates": [[255, 0]]}}, "background_candidates"),
+        ({"colors": {"dominant": {"merge_distance": -2}}}, "merge_distance"),
+        ({"pixel_width": 0.5}, "pixel_width"),
+        ({"initial_upscale_factor": True}, "initial_upscale_factor"),
+        ({"colors": "palette"}, "mapping"),
+    ],
+)
+def test_invalid_config_reports_field(data, field):
+    with pytest.raises(ValueError, match=field):
+        PixelateConfig.from_dict(data)

@@ -203,3 +203,19 @@ def test_video_main_with_config_yaml(
         assert result.size == (LOGICAL_SIZE * 2, LOGICAL_SIZE * 2)
     # Debug images land in a per-input subdirectory named after the input stem.
     assert (intermediate_dir / gif_path.stem / "mesh.png").is_file()
+
+
+@pytest.mark.parametrize(
+    "content", ["mesh: [", "mesh: {crop_border_pixels: -1}", "colors: invalid", None]
+)
+def test_cli_reports_bad_input_without_traceback(tmp_path, capsys, content):
+    args = [str(tmp_path / "missing.png")]
+    if content is not None:
+        config = tmp_path / "bad.yaml"
+        config.write_text(content)
+        args.extend(["--config", str(config)])
+    with pytest.raises(SystemExit) as error:
+        cli.main(args)
+    assert error.value.code == 2
+    message = capsys.readouterr().err
+    assert "ppa: error:" in message and "Traceback" not in message

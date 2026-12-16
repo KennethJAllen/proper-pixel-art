@@ -7,6 +7,7 @@ Any key omitted from the YAML falls back to the default.
 """
 
 from dataclasses import dataclass, field, fields, replace
+from math import isfinite
 from pathlib import Path
 
 import numpy as np
@@ -44,6 +45,32 @@ _MOVED_KEYS = {
 }
 
 
+def _validate_scalars(config) -> None:
+    """Reject invalid YAML scalars before they reach Pillow, NumPy or OpenCV."""
+    for item in fields(config):
+        value = getattr(config, item.name)
+        if item.type == int | None and value is None:
+            continue
+        if item.type in (int, int | None) and type(value) is not int:
+            raise ValueError(f"{item.name} must be an integer")
+        if item.type is float and (
+            type(value) not in (float, int) or not isfinite(value)
+        ):
+            raise ValueError(f"{item.name} must be a finite number")
+        if item.type in (bool, str) and type(value) is not item.type:
+            raise ValueError(f"{item.name} must be a {item.type.__name__}")
+
+
+def _integers(values, count: int, low: int, high: int | None = None) -> bool:
+    return (
+        isinstance(values, (list, tuple))
+        and len(values) == count
+        and all(
+            type(v) is int and v >= low and (high is None or v <= high) for v in values
+        )
+    )
+
+
 @dataclass
 class HoughConfig:
     """Parameters for the probabilistic Hough line transform (grid detection)."""
@@ -53,6 +80,17 @@ class HoughConfig:
     threshold: int = 100  # minimum votes to accept a line
     min_line_len: int = 50  # minimum line length in pixels
     max_line_gap: int = 10  # maximum gap to join line segments
+
+    def __post_init__(self) -> None:
+        _validate_scalars(self)
+        if self.rho <= 0 or not 0 < self.theta_deg <= 180:
+            raise ValueError(
+                "hough.rho must be positive and theta_deg must be in (0, 180]"
+            )
+        if self.threshold < 1 or self.min_line_len < 0 or self.max_line_gap < 0:
+            raise ValueError(
+                "hough.threshold must be positive and min_line_len and max_line_gap nonnegative"
+            )
 
     @property
     def theta_rad(self) -> float:
@@ -93,6 +131,40 @@ class MeshConfig:
     )
     hough: HoughConfig = field(default_factory=HoughConfig)
 
+    def __post_init__(self) -> None:
+        _validate_scalars(self)
+        if (
+            not _integers(self.canny_thresholds, 2, 0)
+            or self.canny_thresholds[0] > self.canny_thresholds[1]
+        ):
+            raise ValueError(
+                "canny_thresholds must be two ordered nonnegative integers"
+            )
+        for name in (
+            "crop_border_pixels",
+            "cluster_threshold",
+            "snap_search_window_ratio",
+            "snap_min_search_window",
+            "snap_strength_threshold",
+            "anchor_snap_window",
+            "width_keep_tolerance",
+            "width_replace_tolerance",
+        ):
+            if getattr(self, name) < 0:
+                raise ValueError(f"{name} must be nonnegative")
+        if self.closure_kernel_size < 1 or self.profile_width_min_gaps < 1:
+            raise ValueError(
+                "closure_kernel_size and profile_width_min_gaps must be positive"
+            )
+        if not 0 <= self.angle_threshold_deg <= 45:
+            raise ValueError("angle_threshold_deg must be in [0, 45]")
+        if not 0 <= self.trim_outlier_fraction <= 0.5:
+            raise ValueError("trim_outlier_fraction must be in [0, 0.5]")
+        if not 0 < self.split_leftover_fraction <= 1:
+            raise ValueError("split_leftover_fraction must be in (0, 1]")
+        if self.max_axis_width_ratio < 1:
+            raise ValueError("max_axis_width_ratio must be at least 1")
+
 
 @dataclass
 class PaletteConfig:
@@ -108,6 +180,7 @@ class PaletteConfig:
     kmeans: int = 0  # PIL quantize() k-means refinement iterations; 0 disables
 
     def __post_init__(self) -> None:
+        _validate_scalars(self)
         if not 1 <= self.num_colors <= 256:
             raise ValueError(f"num_colors must be in 1-256, got {self.num_colors}.")
         if self.kmeans < 0:
@@ -158,6 +231,7 @@ class DominantConfig:
     )
 
     def __post_init__(self) -> None:
+        _validate_scalars(self)
         # bin_size is a divisor in dominant_rgb_by_binning (num_bins =
         # 255 // bin_size + 1); 0 would raise an opaque ZeroDivisionError later.
         if self.bin_size < 1:
@@ -165,6 +239,8 @@ class DominantConfig:
         # Restrict to criteria whose cut height is in Euclidean RGB units, so
         # merge_distance keeps its meaning (ward/centroid/median cut heights
         # are not plain distances).
+        if self.merge_distance < 0:
+            raise ValueError("merge_distance must be nonnegative")
         if self.merge_linkage not in ("complete", "average", "single"):
             raise ValueError(
                 f"Unknown merge_linkage {self.merge_linkage!r}. "
@@ -198,14 +274,29 @@ class ColorConfig:
     dominant: "DominantConfig" = field(default_factory=DominantConfig)
 
     def __post_init__(self) -> None:
+        _validate_scalars(self)
         if self.method not in ("dominant", "palette"):
             raise ValueError(
                 f"Unknown color method {self.method!r}. "
                 f"Valid options: dominant, palette."
             )
+        if not 0 <= self.alpha_threshold <= 255:
+            raise ValueError("alpha_threshold must be in [0, 255]")
+        if not 0 <= self.transparency_majority_fraction <= 1:
+            raise ValueError("transparency_majority_fraction must be in [0, 1]")
+        if self.top_colors_limit < 1 or not _integers(self.thumbnail_size, 2, 1):
+            raise ValueError(
+                "top_colors_limit and both thumbnail_size values must be positive integers"
+            )
         # Normalize YAML lists-of-lists into RGB tuples. _build skips this field
         # because its default is None rather than a tuple.
         if self.background_candidates is not None:
+            if not isinstance(self.background_candidates, list) or not all(
+                _integers(c, 3, 0, 255) for c in self.background_candidates
+            ):
+                raise ValueError(
+                    "background_candidates must contain RGB triples in [0, 255]"
+                )
             self.background_candidates = [tuple(c) for c in self.background_candidates]
 
 
@@ -224,6 +315,7 @@ class VideoConfig:
     min_vote_fraction: float = 0.25
 
     def __post_init__(self) -> None:
+        _validate_scalars(self)
         if self.output_format not in ("gif", "mp4"):
             raise ValueError(
                 f"Unknown output_format {self.output_format!r}. "
@@ -257,6 +349,7 @@ class PixelateConfig:
     video: VideoConfig = field(default_factory=VideoConfig)
 
     def __post_init__(self) -> None:
+        _validate_scalars(self)
         # 0 was the pre-2.0 "auto"/"no scaling" sentinel; reject it loudly so
         # old configs fail with a pointer instead of silently misbehaving.
         if self.scale_result is not None and self.scale_result < 1:
@@ -279,7 +372,9 @@ class PixelateConfig:
     def from_yaml(cls, path: str | Path) -> "PixelateConfig":
         """Load a config from a YAML file, deep-merging over the defaults."""
         with open(path) as f:
-            data = yaml.safe_load(f) or {}
+            data = yaml.safe_load(f)
+        if data is None:
+            data = {}
         if not isinstance(data, dict):
             raise ValueError(
                 f"Config file {path} must contain a mapping at the top level."
@@ -300,13 +395,22 @@ class PixelateConfig:
                 f"Unsupported config version {version!r}; this release reads "
                 f"version {CONFIG_VERSION} configs." + _CHANGELOG_HINT
             )
+
         # Copy nested dicts before popping so the caller's input isn't mutated.
-        mesh_data = dict(data.pop("mesh", None) or {})
-        colors_data = dict(data.pop("colors", None) or {})
-        video_data = dict(data.pop("video", None) or {})
-        hough_data = dict(mesh_data.pop("hough", None) or {})
-        palette_data = dict(colors_data.pop("palette", None) or {})
-        dominant_data = dict(colors_data.pop("dominant", None) or {})
+        def section(parent, key):
+            value = parent.pop(key, None)
+            if value is None:
+                return {}
+            if not isinstance(value, dict):
+                raise ValueError(f"{key} must be a mapping")
+            return value.copy()
+
+        mesh_data = section(data, "mesh")
+        colors_data = section(data, "colors")
+        video_data = section(data, "video")
+        hough_data = section(mesh_data, "hough")
+        palette_data = section(colors_data, "palette")
+        dominant_data = section(colors_data, "dominant")
 
         mesh = _build(MeshConfig, mesh_data, hough=_build(HoughConfig, hough_data))
         colors = _build(
@@ -327,6 +431,8 @@ def _build(dc_type, data: dict, **nested):
     ``thumbnail_size``) so they stay type-consistent whether built from defaults
     or YAML lists.
     """
+    if not all(isinstance(key, str) for key in data):
+        raise ValueError("Config keys must be strings")
     base = dc_type()
     valid = {f.name for f in fields(dc_type)}
     unknown = set(data) - valid

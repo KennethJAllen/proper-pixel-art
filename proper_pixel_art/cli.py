@@ -4,12 +4,12 @@ import argparse
 import logging
 import sys
 from dataclasses import replace
-from importlib.metadata import version
 from pathlib import Path
 
+import yaml
 from PIL import Image
 
-from proper_pixel_art import pixelate, utils
+from proper_pixel_art import __version__, pixelate, utils
 from proper_pixel_art.config import PixelateConfig
 
 # Inputs with these suffixes are dispatched to the video pipeline; everything
@@ -228,7 +228,7 @@ def build_parser() -> argparse.ArgumentParser:
         "-V",
         "--version",
         action="version",
-        version=f"%(prog)s {version('proper-pixel-art')}",
+        version=f"%(prog)s {__version__}",
     )
     parser.add_argument(
         "input_path",
@@ -301,13 +301,17 @@ def main(argv: list[str] | None = None) -> None:
 
     parser = build_parser()
     args = parser.parse_args(argv)
-    input_path = Path(args.input_path).expanduser()
+    try:
+        _run(args)
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        parser.error(str(exc))
+
+
+def _run(args: argparse.Namespace) -> None:
+    input_path = args.input_path.expanduser()
 
     base = PixelateConfig.from_yaml(args.config) if args.config else None
-    try:
-        config = config_from_args(args, base)
-    except ValueError as exc:
-        parser.error(str(exc))
+    config = config_from_args(args, base)
 
     # Debug images go in a per-input subdirectory named after the input stem
     # (e.g. --intermediate-dir foo + wisp.mp4 -> foo/wisp/), mirroring the
@@ -330,8 +334,10 @@ def main(argv: list[str] | None = None) -> None:
         )
         return
 
-    img = Image.open(input_path)
-    pixelated = pixelate(img, config=config, intermediate_dir=intermediate_dir).image
+    with Image.open(input_path) as img:
+        pixelated = pixelate(
+            img, config=config, intermediate_dir=intermediate_dir
+        ).image
 
     width, height = pixelated.size
 
