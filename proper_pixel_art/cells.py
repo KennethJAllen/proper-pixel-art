@@ -5,7 +5,6 @@ from dataclasses import dataclass
 import numpy as np
 from PIL import Image
 
-from proper_pixel_art import colors
 from proper_pixel_art.config import ColorConfig
 from proper_pixel_art.utils import Mesh, as_rgba
 
@@ -14,13 +13,14 @@ from proper_pixel_art.utils import Mesh, as_rgba
 class CellMap:
     """Precomputed per-pixel cell assignment for a fixed mesh and image size.
 
-    Reuse the same assignment across frames and reconstruction scoring.
+    Each sample can optionally represent several scaled pixels.
     """
 
-    cell_id: np.ndarray  # (H, W) int32; -1 marks pixels outside the mesh bounds
+    cell_id: np.ndarray  # (H, W) integer; -1 marks pixels outside the mesh bounds
     n_cells: int  # n_rows * n_cols
     out_shape: tuple[int, int]  # (n_rows, n_cols) of the downsampled image
     cell_sizes: np.ndarray  # (n_cells,) pixel count per cell
+    weights: np.ndarray | None = None  # scaled pixel area per sample
 
 
 def build_cell_map(mesh_lines: Mesh, image_hw: tuple[int, int]) -> CellMap:
@@ -57,17 +57,130 @@ def build_cell_map(mesh_lines: Mesh, image_hw: tuple[int, int]) -> CellMap:
     )
 
 
-def _transparent_cells(
-    opaque_counts: np.ndarray,
-    cell_map: CellMap,
-    majority_fraction: float,
-) -> np.ndarray:
-    """Boolean per-cell mask of cells that should be fully transparent.
+# Target number of (source pixel, cell) intersections per batch. A single
+# complete mesh row can exceed it, but its cells never straddle two batches.
+_BATCH_SAMPLES = 128 * 1024
 
-    A cell is transparent when at least ``majority_fraction`` of its pixels are
-    transparent. Empty cells are transparent too.
-    """
-    return opaque_counts <= cell_map.cell_sizes * (1 - majority_fraction)
+
+@dataclass
+class _Axis:
+    source: np.ndarray
+    cell: np.ndarray
+    weights: np.ndarray
+    boundaries: np.ndarray
+
+    @classmethod
+    def build(cls, lines: list[int], size: int, scale: int) -> "_Axis":
+        """Split source pixels only where a mesh boundary crosses them."""
+        lines = np.clip(lines, 0, size * scale)
+        cuts = np.union1d(lines, np.arange(0, size * scale, scale))
+        cuts = cuts[(cuts >= lines[0]) & (cuts <= lines[-1])]
+        return cls(
+            source=cuts[:-1] // scale,
+            cell=np.searchsorted(lines, cuts[:-1], side="right") - 1,
+            weights=np.diff(cuts),
+            boundaries=np.searchsorted(cuts, lines),
+        )
+
+
+class CellSampler:
+    """Sample native images against a scaled mesh, reusable across frames."""
+
+    def __init__(self, mesh: Mesh, size: tuple[int, int], scale: int):
+        self.x = _Axis.build(mesh[0], size[0], scale)
+        self.y = _Axis.build(mesh[1], size[1], scale)
+        self.shape = (len(mesh[1]) - 1, len(mesh[0]) - 1)
+
+    def sample(
+        self,
+        pixels: np.ndarray,
+        config: ColorConfig,
+        *,
+        palette: np.ndarray | None = None,
+        alpha: np.ndarray | None = None,
+    ) -> Image.Image:
+        """Collapse RGBA samples or palette indices with original alpha."""
+        x, y = self.x, self.y
+        rows, cols = self.shape
+        output = np.zeros((*self.shape, 4), dtype=np.uint8)
+        first = 0
+        while first < rows:
+            start = y.boundaries[first]
+            limit = start + _BATCH_SAMPLES // max(1, len(x.source))
+            last = max(
+                first + 1, int(y.boundaries.searchsorted(limit, side="right")) - 1
+            )
+            band = slice(start, y.boundaries[last])
+            ids = (y.cell[band, None] - first) * cols + x.cell
+            # The integer area is exactly the multiplicity under nearest-neighbor
+            # expansion, even for split pixels and clipped outer cells.
+            weights = y.weights[band, None] * x.weights
+            count = (last - first) * cols
+            sizes = np.bincount(ids.ravel(), weights.ravel(), minlength=count)
+            cells = CellMap(ids, count, (last - first, cols), sizes, weights)
+            indices = (y.source[band, None], x.source)
+            if palette is None:
+                output[first:last] = downsample_binned(pixels[indices], cells, config)
+            else:
+                output[first:last] = downsample_quantized(
+                    pixels[indices],
+                    alpha[indices] if alpha is not None else None,
+                    cells,
+                    palette,
+                    config,
+                )
+            first = last
+        return Image.fromarray(output)
+
+
+def _votes(
+    cells: CellMap, alpha: np.ndarray | None, config: ColorConfig
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Return the visible sample mask, IDs, weights and per-cell opaque area."""
+    valid = cells.cell_id >= 0
+    if alpha is not None:
+        valid &= alpha >= config.alpha_threshold
+    ids = cells.cell_id[valid].astype(np.int64, copy=False)
+    weights = (
+        cells.weights[valid]
+        if cells.weights is not None
+        else np.ones(len(ids), dtype=np.int64)
+    )
+    counts = np.bincount(ids, weights, minlength=cells.n_cells)
+    opaque = counts > (
+        cells.cell_sizes * (1 - config.transparency_majority_fraction)
+        if alpha is not None
+        else 0
+    )
+    return valid, ids, weights, np.where(opaque, counts, 0)
+
+
+def _modes(
+    ids: np.ndarray,
+    values: np.ndarray,
+    weights: np.ndarray,
+    n_cells: int,
+    n_bins: int,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Weighted mode and count per cell. Ties go to the lowest bin."""
+    keys = ids * n_bins + values
+    # Use a dense histogram for ordinary palettes and bin sizes. Small bins
+    # can span 256**3 colors, so group only occupied keys in that case.
+    if n_cells * n_bins <= 1_000_000:
+        counts = np.bincount(keys, weights, minlength=n_cells * n_bins).reshape(
+            n_cells, n_bins
+        )
+        mode = counts.argmax(axis=1)
+        return mode, counts[np.arange(n_cells), mode]
+    unique, inverse = np.unique(keys, return_inverse=True)
+    counts = np.bincount(inverse, weights)
+    cells, bins = np.divmod(unique, n_bins)
+    maxima = np.zeros(n_cells, dtype=counts.dtype)
+    np.maximum.at(maxima, cells, counts)
+    winners = counts == maxima[cells]
+    mode = np.full(n_cells, n_bins, dtype=np.int64)
+    np.minimum.at(mode, cells[winners], bins[winners])
+    return mode, maxima
 
 
 def downsample_quantized(
@@ -77,37 +190,15 @@ def downsample_quantized(
     palette_rgb: np.ndarray,
     color_config: ColorConfig,
 ) -> np.ndarray:
-    """
-    Per-cell mode of palette indices, vectorized via a joint bincount over
-    (cell, color). Returns an (n_rows, n_cols, 4) uint8 RGBA array.
-
-    Ties resolve to the lowest palette index.
-    """
-    valid = cell_map.cell_id >= 0
-    cid = cell_map.cell_id[valid].astype(np.int64)
-    idx = palette_idx[valid].astype(np.int64)
-
-    transparent = cell_map.cell_sizes == 0
-    if alpha is not None:
-        opaque = alpha[valid] >= color_config.alpha_threshold
-        opaque_counts = np.bincount(cid[opaque], minlength=cell_map.n_cells)
-        transparent = _transparent_cells(
-            opaque_counts, cell_map, color_config.transparency_majority_fraction
-        )
-        # The temporary clamping color must never win an opaque cell.
-        cid, idx = cid[opaque], idx[opaque]
-
-    n_colors = len(palette_rgb)
-    counts = np.bincount(
-        cid * n_colors + idx, minlength=cell_map.n_cells * n_colors
-    ).reshape(cell_map.n_cells, n_colors)
-    mode = counts.argmax(axis=1)
-
+    """Per-cell palette mode. Transparent pixels never vote."""
+    valid, ids, weights, opaque = _votes(cell_map, alpha, color_config)
+    mode, _ = _modes(
+        ids, palette_idx[valid], weights, cell_map.n_cells, len(palette_rgb)
+    )
+    visible = opaque > 0
     out = np.zeros((cell_map.n_cells, 4), dtype=np.uint8)
-    out[:, :3] = palette_rgb[mode]
-    out[:, 3] = 255
-
-    out[transparent] = 0
+    out[visible, :3] = palette_rgb[mode[visible]]
+    out[visible, 3] = 255
     return out.reshape(*cell_map.out_shape, 4)
 
 
@@ -116,106 +207,45 @@ def downsample_binned(
     cell_map: CellMap,
     color_config: ColorConfig,
 ) -> np.ndarray:
-    """
-    Per-cell dominant color via offset binning (two half-shifted bin grids, the
-    grid with the larger dominant bin wins) followed by the per-channel median
-    of the dominant bin. Returns an (n_rows, n_cols, 4) uint8 RGBA array.
-    """
-    alpha_threshold = color_config.alpha_threshold
-    majority_fraction = color_config.transparency_majority_fraction
-    bin_size = color_config.dominant.bin_size
+    """Select the winning offset bin, then its weighted per-channel median."""
+    valid, ids, weights, opaque = _votes(cell_map, rgba[..., 3], color_config)
+    n = cell_map.n_cells
+    out = np.zeros((n, 4), dtype=np.uint8)
+    visible = opaque > 0
+    if not visible.any():
+        return out.reshape(*cell_map.out_shape, 4)
+    rgb = rgba[valid, :3]
+    size = min(color_config.dominant.bin_size, 256)
+    bins = 255 // size + 1
 
-    valid = cell_map.cell_id >= 0
-    cid = cell_map.cell_id[valid].astype(np.int64)
-    pixels = rgba[valid]
+    def winning_bin(offset: int) -> tuple[np.ndarray, np.ndarray]:
+        # Widen before adding the offset or packing the three channel indices.
+        coords = np.minimum(rgb.astype(np.int32) + offset, 255) // size
+        values = (coords[:, 0] * bins + coords[:, 1]) * bins + coords[:, 2]
+        mode, counts = _modes(ids, values, weights, n, bins**3)
+        return values == mode[ids], counts
 
-    opaque_mask = pixels[:, 3] >= alpha_threshold
-    opaque_counts = np.bincount(cid[opaque_mask], minlength=cell_map.n_cells)
-    transparent = _transparent_cells(opaque_counts, cell_map, majority_fraction)
+    standard, count = winning_bin(0)
+    shifted, shifted_count = winning_bin(size // 2)
+    chosen = np.where((count >= shifted_count)[ids], standard, shifted)
+    # The original small-cell rule counts scaled pixels, not source samples.
+    keep = (opaque[ids] > 0) & ((opaque[ids] <= 3) | chosen)
+    ids, rgb, weights = ids[keep], rgb[keep], weights[keep]
+    out[visible, 3] = 255
 
-    out = np.zeros((cell_map.n_cells, 4), dtype=np.uint8)
-    out[~transparent, 3] = 255
-
-    # Binning only applies to cells with > 3 opaque pixels; small cells fall
-    # back to colors.dominant_rgb_by_binning below to keep its <= 3 edge cases.
-    small = ~transparent & (opaque_counts <= 3)
-    active = opaque_mask & (~transparent & ~small)[cid]
-    cid_a = cid[active]
-    rgb = pixels[active, :3].astype(np.int64)
-
-    if len(cid_a) > 0:
-        num_bins = 255 // bin_size + 1
-        num_bin_combos = num_bins**3
-        bins1 = rgb // bin_size
-        bins2 = np.minimum(rgb + bin_size // 2, 255) // bin_size
-        idx1 = bins1[:, 0] * num_bins**2 + bins1[:, 1] * num_bins + bins1[:, 2]
-        idx2 = bins2[:, 0] * num_bins**2 + bins2[:, 1] * num_bins + bins2[:, 2]
-
-        def dominant_bins(indices: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-            """Return each cell's dominant sparse RGB-bin index and count.
-
-            A dense ``n_cells x num_bin_combos`` table becomes enormous for
-            small bin sizes (bin_size=1 has 256**3 possible bins), even though
-            only one entry per input pixel can be occupied.
-            """
-            keys, counts = np.unique(
-                cid_a * num_bin_combos + indices, return_counts=True
-            )
-            cells = keys // num_bin_combos
-            bins = keys % num_bin_combos
-            # Sort by cell, descending count, then ascending bin. Taking the
-            # first entry per cell matches dense argmax's lowest-index tie.
-            order = np.lexsort((bins, -counts, cells))
-            sorted_cells = cells[order]
-            first = np.r_[True, sorted_cells[1:] != sorted_cells[:-1]]
-            chosen = order[first]
-            dominant = np.zeros(cell_map.n_cells, dtype=np.int64)
-            max_counts = np.zeros(cell_map.n_cells, dtype=np.int64)
-            dominant[cells[chosen]] = bins[chosen]
-            max_counts[cells[chosen]] = counts[chosen]
-            return dominant, max_counts
-
-        dominant1, max1 = dominant_bins(idx1)
-        dominant2, max2 = dominant_bins(idx2)
-        use_grid1 = max1 >= max2
-
-        in_dominant_bin = np.where(
-            use_grid1[cid_a], idx1 == dominant1[cid_a], idx2 == dominant2[cid_a]
-        )
-        cid_m = cid_a[in_dominant_bin]
-        dominant_rgb = rgb[in_dominant_bin].astype(np.uint16)
-
-        # Grouped per-channel median: sort within each cell group, then average
-        # the two middle elements with floor division — reproduces
-        # np.median(...).astype(np.uint8) exactly.
-        group_counts = np.bincount(cid_m, minlength=cell_map.n_cells)
-        group_starts = np.concatenate(([0], np.cumsum(group_counts)[:-1]))
-        has_pixels = group_counts > 0
-        lo = group_starts[has_pixels] + (group_counts[has_pixels] - 1) // 2
-        hi = group_starts[has_pixels] + group_counts[has_pixels] // 2
-        for channel in range(3):
-            order = np.lexsort((dominant_rgb[:, channel], cid_m))
-            sorted_vals = dominant_rgb[order, channel]
-            out[has_pixels, channel] = (
-                (sorted_vals[lo] + sorted_vals[hi]) // 2
-            ).astype(np.uint8)
-
-    # Fix-up for cells with 1-3 opaque pixels (rare): keep the exact special
-    # cases of the scalar helper.
-    small_cells = np.flatnonzero(small)
-    if len(small_cells) > 0:
-        selected = opaque_mask & small[cid]
-        cid_s = cid[selected]
-        rgb_s = pixels[selected, :3]
-        order = np.argsort(cid_s, kind="stable")
-        cid_s, rgb_s = cid_s[order], rgb_s[order]
-        boundaries = np.searchsorted(cid_s, small_cells)
-        sizes = opaque_counts[small_cells]
-        for cell, start, size in zip(small_cells, boundaries, sizes, strict=True):
-            out[cell, :3] = colors.dominant_rgb_by_binning(
-                rgb_s[start : start + size], bin_size=bin_size
-            )
-
+    # Sort by cell then channel value. Cumulative areas locate both middle
+    # pixels without physically repeating any samples.
+    sizes = np.bincount(ids, weights, minlength=n)[visible].astype(np.int64)
+    starts = np.cumsum(sizes) - sizes
+    lo = starts + (sizes - 1) // 2
+    hi = starts + sizes // 2
+    for channel in range(3):
+        values = rgb[:, channel]
+        order = np.argsort(ids * 256 + values)
+        ends = np.cumsum(weights[order])
+        lower = values[order[ends.searchsorted(lo, side="right")]].astype(np.uint16)
+        upper = values[order[ends.searchsorted(hi, side="right")]]
+        out[visible, channel] = (lower + upper) // 2
     return out.reshape(*cell_map.out_shape, 4)
 
 

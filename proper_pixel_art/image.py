@@ -3,11 +3,13 @@
 from dataclasses import dataclass
 from pathlib import Path
 
+import numpy as np
 from PIL import Image
 
 from proper_pixel_art import colors, mesh, utils
 from proper_pixel_art.cells import (
     CellMap,
+    CellSampler,
     build_cell_map,
     downsample,
     downsample_binned,
@@ -84,18 +86,17 @@ def pixelate(
         mesh_config=cfg.mesh,
     )
 
-    processed = image_rgba
-    alpha = None
+    sampler = CellSampler(mesh_lines, image_rgba.size, upscale_factor)
     if cfg.colors.method == "palette":
         processed = colors.palette_img(image_rgba, cfg.colors, intermediate_dir)
-        alpha = colors.extract_and_scale_alpha(image_rgba, upscale_factor)
-
-    result = downsample(
-        utils.scale_img(processed, upscale_factor),
-        mesh_lines,
-        original_alpha=alpha,
-        color_config=cfg.colors,
-    )
+        result = sampler.sample(
+            np.asarray(processed),
+            cfg.colors,
+            palette=np.asarray(processed.getpalette(), dtype=np.uint8).reshape(-1, 3),
+            alpha=np.asarray(image_rgba.getchannel("A")),
+        )
+    else:
+        result = sampler.sample(np.asarray(image_rgba), cfg.colors)
 
     if cfg.colors.method == "dominant" and cfg.colors.dominant.merge_distance > 0:
         result = colors.merge_output_colors(
