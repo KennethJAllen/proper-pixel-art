@@ -507,3 +507,21 @@ def test_periodic_grid_resists_spurious_edges(family):
             lines, scale, detected = mesh.compute_mesh_with_scaling(image)
             assert detected == width * scale
             assert list(lines) == expected_mesh(image.size, width, scale, offset)
+
+
+def test_scoring_clips_empty_cells_and_weights_by_area():
+    grey = np.arange(8 * 9, dtype=np.uint8).reshape(8, 9)
+    mesh_lines = ([-3, -1, 2, 8, 8, 10], [1, 3, 6])
+    expected = (
+        sum(
+            region.size * np.var(region)
+            for region in (
+                grey[y, x]
+                for y in (slice(1, 3), slice(3, 6))
+                for x in (slice(0, 2), slice(2, 8), slice(8, 9))
+            )
+        )
+        / 45
+    )
+    assert mesh.score_mesh(grey, mesh_lines) == pytest.approx(expected)
+    assert np.isinf(mesh.score_mesh(grey, ([10, 15], [0, 2])))
