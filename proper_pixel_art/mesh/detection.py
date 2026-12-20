@@ -80,7 +80,21 @@ def detect_mesh_lines(edges: np.ndarray, mesh_config: MeshConfig | None = None) 
 
 def compute_grey(img: Image.Image, mesh_config: MeshConfig | None = None) -> np.ndarray:
     """Clamp transparent noise using the detector's fixed alpha threshold."""
-    return np.asarray(colors.clamp_alpha(as_rgba(img), mode="L"))
+    rgba = as_rgba(img)
+    rgb = rgba if rgba.getextrema()[3][0] == 255 else colors.clamp_alpha(rgba)
+    grey = np.asarray(rgb.convert("L"))
+    # Equal-luminance colors can hide the entire grid. Use the channel with
+    # the most contrast only when luminance has no signal in the detector area.
+    crop = _detection_crop(grey, mesh_config or MeshConfig())
+    interior = grey[crop:-crop, crop:-crop] if crop else grey
+    if np.ptp(interior) == 0:
+        area = (
+            rgb.crop((crop, crop, rgb.width - crop, rgb.height - crop)) if crop else rgb
+        )
+        ranges = [hi - lo for lo, hi in area.getextrema()[:3]]
+        if max(ranges):
+            return np.asarray(rgb.getchannel(int(np.argmax(ranges))))
+    return grey
 
 
 def _detection_crop(grey: np.ndarray, config: MeshConfig) -> int:
@@ -95,14 +109,14 @@ def compute_gradient_profiles(
     if crop:
         px, py = compute_gradient_profiles(grey[crop:-crop, crop:-crop])
         return np.pad(px, crop), np.pad(py, crop)
-    g = grey.astype(np.float64)
+    g = grey if grey.dtype == np.uint8 else grey.astype(np.float64)
     height, width = g.shape
     profile_x = np.zeros(width)
     profile_y = np.zeros(height)
     if width >= 3:
-        profile_x[1:-1] = np.abs(g[:, 2:] - g[:, :-2]).sum(axis=0)
+        profile_x[1:-1] = cv2.absdiff(g[:, 2:], g[:, :-2]).sum(axis=0)
     if height >= 3:
-        profile_y[1:-1] = np.abs(g[2:, :] - g[:-2, :]).sum(axis=1)
+        profile_y[1:-1] = cv2.absdiff(g[2:, :], g[:-2, :]).sum(axis=1)
     return profile_x, profile_y
 
 

@@ -3,7 +3,7 @@
 import numpy as np
 
 from proper_pixel_art.config import MeshConfig
-from proper_pixel_art.utils import Lines
+from proper_pixel_art.utils import Lines, Mesh
 
 
 def get_pixel_width(
@@ -40,6 +40,41 @@ def get_pixel_width(
     return int(np.round(np.median(middle)))
 
 
+def _profile_peaks(profile: np.ndarray, fraction: float) -> np.ndarray:
+    """Return one coordinate per local maximum, including flat tops."""
+    # Each pair of consecutive changes bounds a constant run. Round its
+    # midpoint up: a hard edge at x gives equal responses at x-1 and x.
+    changes = np.flatnonzero(profile[1:] != profile[:-1])
+    left, right = changes[:-1] + 1, changes[1:]
+    height = profile[left]
+    peaks = (
+        (height > fraction * profile.max())
+        & (height > profile[left - 1])
+        & (height > profile[right + 1])
+    )
+    return ((left + right + 1) // 2)[peaks]
+
+
+def regular_mesh(profiles: tuple[np.ndarray, np.ndarray]) -> tuple[Mesh, int] | None:
+    """Recover an exact lattice only when period and peak locations agree.
+
+    A common period alone can hide local drift. Require each axis's strong
+    edges to share an offset modulo that period, allowing missing edges.
+    """
+    periods = [estimate_width_by_autocorrelation(p) for p in profiles]
+    width = periods[0]
+    if width is None or periods[1] != width:
+        return None
+    axes = []
+    for profile in profiles:
+        peaks = _profile_peaks(profile, 0.5)
+        if len(peaks) < 2 or np.any(np.diff(peaks) % width):
+            return None
+        first = int(peaks[0]) % width or width
+        axes.append([0, *range(first, len(profile), width), len(profile)])
+    return (axes[0], axes[1]), width
+
+
 def estimate_width_from_profile(
     profile: np.ndarray,
     peak_threshold_fraction: float = 0.2,
@@ -54,15 +89,7 @@ def estimate_width_from_profile(
     """
     if profile.size < 3:
         return None
-    max_val = float(profile.max())
-    if max_val <= 0:
-        return None
-    threshold = peak_threshold_fraction * max_val
-    interior = profile[1:-1]
-    is_peak = (
-        (interior > threshold) & (interior > profile[:-2]) & (interior > profile[2:])
-    )
-    peaks = np.flatnonzero(is_peak) + 1
+    peaks = _profile_peaks(profile, peak_threshold_fraction)
     if len(peaks) < 2:
         return None
     merged = [peaks[0]]

@@ -23,3 +23,14 @@ def test_reconstruction_geometry():
         assert observed.size == (sum(xs), sum(ys))
         if name == "equal-luma":
             assert np.unique(observed.convert("L")).size == 1
+
+
+def test_equal_luminance_round_trip():
+    from proper_pixel_art import PixelateConfig, pixelate
+
+    _, source, observed, width, *_ = next(c for c in cases() if c[0] == "equal-luma")
+    for method in ("dominant", "palette"):
+        cfg = PixelateConfig.from_dict({"colors": {"method": method}})
+        result = pixelate(observed, cfg)
+        assert result.pixel_width == width * result.upscale_factor
+        np.testing.assert_array_equal(result.image, source)
