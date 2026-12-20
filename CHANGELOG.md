@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Regular still-image grids can bypass line detection. Flat-topped peaks
+  count once, and a contrasting color channel can recover grids with
+  constant luminance. Automatic widths and output dimensions can change.
+- Images and video frames now use weighted native-resolution color samples
+  in batches. Candidate scoring uses less memory and the video color lookup
+  cache has a fixed limit.
 - Mesh coordinates cover the entire scaled image. The last boundaries are the
   exclusive width and height. Border cropping now affects detection evidence
   only. Output dimensions and edge colors can change, including for videos.
