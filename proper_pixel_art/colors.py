@@ -180,7 +180,7 @@ def dominant_rgb_by_binning(rgb_pixels: np.ndarray, bin_size: int) -> RGB:
 
 
 # Unseen colors are matched against representatives in chunks of this many
-# colors at a time to bound the broadcast (chunk x reps x 3) array.
+# colors at a time to bound the broadcast (chunk x reps) arrays.
 _NEAREST_CHUNK = 512
 
 
@@ -231,11 +231,15 @@ class ColorMerger:
         representative within ``distance``, else keep it unchanged."""
         if not self.representatives:
             return unseen
-        reps = np.array(self.representatives, dtype=np.int64)
+        reps = np.array(self.representatives, dtype=np.int32)
         result = unseen.copy()
         for start in range(0, len(unseen), _NEAREST_CHUNK):
-            chunk = unseen[start : start + _NEAREST_CHUNK]
-            dist_sq = ((chunk[:, None, :] - reps[None, :, :]) ** 2).sum(axis=2)
+            chunk = unseen[start : start + _NEAREST_CHUNK].astype(np.int32)
+            # Squared RGB distance is at most 3 * 255**2. Accumulate one
+            # channel at a time to avoid a large three-channel temporary.
+            dist_sq = np.zeros((len(chunk), len(reps)), dtype=np.int32)
+            for channel in range(3):
+                dist_sq += (chunk[:, None, channel] - reps[:, channel]) ** 2
             nearest = np.argmin(dist_sq, axis=1)
             within = dist_sq[np.arange(len(chunk)), nearest] <= self.distance_sq
             result[start : start + _NEAREST_CHUNK][within] = reps[nearest[within]]
@@ -309,11 +313,18 @@ class ColorMerger:
             unseen = unique[unseen_indices]
             resolved = self._nearest_representatives(unseen)
             remapped[unseen_indices] = resolved
-            # Cache so later frames resolve the same colors identically.
-            for color, mapped in zip(
-                map(tuple, unseen), map(tuple, resolved), strict=True
-            ):
-                self._mapping[color] = mapped
+            # Keep at most one extra palette of cached lookups. Long videos
+            # can introduce new colors on every frame. Recomputing a miss
+            # gives the same answer because the representatives are fixed.
+            room = 2 * self.max_colors - len(self._mapping)
+            if room > 0:
+                self._mapping.update(
+                    zip(
+                        map(tuple, unseen[:room]),
+                        map(tuple, resolved[:room]),
+                        strict=True,
+                    )
+                )
         pixels[opaque, :3] = remapped[inverse]
         return Image.fromarray(pixels.reshape(height, width, 4), mode="RGBA")
 

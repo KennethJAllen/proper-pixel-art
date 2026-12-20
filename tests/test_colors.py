@@ -431,3 +431,18 @@ class TestColorMerger:
         img = self._image([(100, 100, 100, 0), (50, 50, 50, 0)])
         merged = colors.merge_output_colors(img, DominantConfig(merge_distance=12))
         assert merged.tobytes() == img.convert("RGBA").tobytes()
+
+
+def test_unseen_video_colors_have_bounded_cache_and_stable_mapping():
+    merger = colors.ColorMerger(DominantConfig(max_linkage_colors=2, merge_distance=10))
+    merger.fit([Image.new("RGB", (1, 1), color) for color in ("black", "white")])
+    for level in range(1, 256):
+        frame = Image.new("RGB", (1, 1), (level, level, level))
+        expected = 0 if level <= 5 else 255 if level >= 250 else level
+        assert merger.apply(frame).getpixel((0, 0)) == (
+            expected,
+            expected,
+            expected,
+            255,
+        )
+    assert len(merger._mapping) <= 4
