@@ -2,7 +2,6 @@
 
 import numpy as np
 
-from proper_pixel_art.cells import build_cell_map
 from proper_pixel_art.config import MeshConfig
 from proper_pixel_art.utils import Mesh
 
@@ -20,23 +19,27 @@ def score_mesh(grey: np.ndarray, mesh: Mesh) -> float:
     is scored against the same mesh with its own cells, so temporal color
     changes don't dilute the spatial variance the score measures.
     """
-    if any(len(axis) < 2 for axis in mesh):
-        return float("inf")
     stack = grey if grey.ndim == 3 else grey[None]
-    cell_map = build_cell_map(mesh, grey.shape[-2:])
-    inside = cell_map.cell_id >= 0
-    if not np.any(inside):
+    height, width = grey.shape[-2:]
+    # Clipping can collapse cells outside the image. Drop empty intervals
+    # before reduceat, which otherwise treats them as one-element slices.
+    xs = np.unique(np.clip(mesh[0], 0, width)).astype(np.intp)
+    ys = np.unique(np.clip(mesh[1], 0, height)).astype(np.intp)
+    if len(xs) < 2 or len(ys) < 2:
         return float("inf")
-    ids = cell_map.cell_id[inside].astype(np.int64)
-    occupied = cell_map.cell_sizes > 0
-    counts = cell_map.cell_sizes[occupied]
+    counts = np.diff(ys)[:, None] * np.diff(xs)
+
+    def cell_sums(values: np.ndarray) -> np.ndarray:
+        # Reduce along each axis instead of building a full image of cell IDs
+        # and gathering every pixel again for each candidate width.
+        bands = np.add.reduceat(values, ys[:-1] - ys[0], axis=0, dtype=np.float64)
+        return np.add.reduceat(bands, xs[:-1] - xs[0], axis=1)
+
     total = 0.0
     for frame in stack:
-        values = frame[inside].astype(np.float64)
-        sums = np.bincount(ids, weights=values, minlength=cell_map.n_cells)[occupied]
-        squares = np.bincount(ids, weights=values * values, minlength=cell_map.n_cells)[
-            occupied
-        ]
+        values = frame[ys[0] : ys[-1], xs[0] : xs[-1]]
+        sums = cell_sums(values)
+        squares = cell_sums(np.square(values, dtype=np.float64))
         variance = squares / counts - (sums / counts) ** 2
         total += float((variance * counts).sum())
     return total / (len(stack) * int(counts.sum()))

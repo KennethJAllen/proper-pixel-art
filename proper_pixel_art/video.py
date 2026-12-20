@@ -20,11 +20,7 @@ from PIL import Image
 from tqdm import tqdm
 
 from proper_pixel_art import colors, mesh, utils, video_io
-from proper_pixel_art.cells import (
-    build_cell_map,
-    downsample_binned,
-    downsample_quantized,
-)
+from proper_pixel_art.cells import CellSampler
 from proper_pixel_art.config import (
     ColorConfig,
     MeshConfig,
@@ -184,11 +180,7 @@ class FramePipeline:
     """Applies precomputed global decisions (mesh, palette, background) to
     individual frames with vectorized per-frame work.
 
-    The mesh was detected on frames upscaled by ``upscale_factor``; instead of
-    resizing every frame, the constructor precomputes nearest-neighbor gather
-    indices so per-frame data computed at the original resolution is expanded
-    into the upscaled cell grid — identical cell statistics, no per-frame
-    resize.
+    Cache the overlap between source pixels and mesh cells across frames.
     """
 
     def __init__(
@@ -202,14 +194,10 @@ class FramePipeline:
         color_config: ColorConfig | None = None,
         intermediate_dir: Path | None = None,
     ):
-        width, height = frame_size
-        factor = upscale_factor
         self.color_config = color_config or ColorConfig()
         self.scale_result = scale_result
 
-        self.cell_map = build_cell_map(mesh_lines, (height * factor, width * factor))
-        self._row_idx = np.arange(height * factor) // factor
-        self._col_idx = np.arange(width * factor) // factor
+        self.sampler = CellSampler(mesh_lines, frame_size, upscale_factor)
 
         if self.color_config.method == "dominant":
             self.palette_img = None
@@ -241,36 +229,28 @@ class FramePipeline:
         if transparent_background:
             self.background_color = self._pick_transparency_color(small_samples)
 
-    def _upscaled(self, array: np.ndarray) -> np.ndarray:
-        """Nearest-neighbor expand an original-resolution array to the
-        upscaled grid the mesh was computed on."""
-        return array[self._row_idx[:, None], self._col_idx]
-
     def _downsample_frame(self, frame: Image.Image) -> Image.Image:
         """Collapse one frame to true-resolution RGBA (no post-processing)."""
         frame_rgba = utils.as_rgba(frame)
-
         if self.color_config.method == "dominant":
-            rgba = self._upscaled(np.asarray(frame_rgba))
-            out = downsample_binned(rgba, self.cell_map, self.color_config)
-        else:
-            clamped = colors.clamp_alpha(
-                frame_rgba,
-                self.color_config,
-                mode="RGB",
-                background_hex=self.background_hex,
-            )
-            quantized = clamped.quantize(
-                palette=self.palette_img,
-                dither=self.color_config.palette.dither_mode,
-            )
-            palette_idx = self._upscaled(np.asarray(quantized))
-            alpha = self._upscaled(np.asarray(frame_rgba.getchannel("A")))
-            out = downsample_quantized(
-                palette_idx, alpha, self.cell_map, self.palette_rgb, self.color_config
-            )
+            return self.sampler.sample(np.asarray(frame_rgba), self.color_config)
 
-        return Image.fromarray(out, mode="RGBA")
+        clamped = colors.clamp_alpha(
+            frame_rgba,
+            self.color_config,
+            mode="RGB",
+            background_hex=self.background_hex,
+        )
+        quantized = clamped.quantize(
+            palette=self.palette_img,
+            dither=self.color_config.palette.dither_mode,
+        )
+        return self.sampler.sample(
+            np.asarray(quantized),
+            self.color_config,
+            palette=self.palette_rgb,
+            alpha=np.asarray(frame_rgba.getchannel("A")),
+        )
 
     def _pick_transparency_color(
         self, sample_frames: list[Image.Image]

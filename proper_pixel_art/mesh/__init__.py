@@ -26,6 +26,7 @@ from .estimation import (
     estimate_width_by_autocorrelation,
     estimate_width_from_profile,
     get_pixel_width,
+    regular_mesh,
     resolve_pixel_width,
 )
 from .scoring import score_mesh, select_pixel_width
@@ -106,10 +107,11 @@ def compute_mesh_from_edges(
         # Compute each profile's peak/autocorrelation width estimate once and
         # reuse them for both the per-axis fallback and the candidate list.
         if profiles is not None:
-            peak_x = estimate_width_from_profile(profile_x)
-            peak_y = estimate_width_from_profile(profile_y)
             auto_x = estimate_width_by_autocorrelation(profile_x)
             auto_y = estimate_width_by_autocorrelation(profile_y)
+            # Missing or extra peaks can bias the gap median toward harmonics.
+            peak_x = estimate_width_from_profile(profile_x) if auto_x is None else None
+            peak_y = estimate_width_from_profile(profile_y) if auto_y is None else None
         else:
             peak_x = peak_y = auto_x = auto_y = None
         width_x = estimate_axis_width(lines_x, peak_x, auto_x, mesh_config)
@@ -187,13 +189,25 @@ def compute_mesh(
     """Detect and complete a mesh in the supplied image's coordinate system."""
     mesh_config = mesh_config or MeshConfig()
     grey = compute_grey(img, mesh_config=mesh_config)
-    edges, closed_edges = edges_from_grey(grey, mesh_config=mesh_config)
     profiles = compute_gradient_profiles(grey, _detection_crop(grey, mesh_config))
+    regular = (
+        regular_mesh(profiles)
+        if pixel_width is None and mesh_config.snap_lines
+        else None
+    )
+    if regular is not None and intermediate_dir is None:
+        return regular
 
+    edges, closed_edges = edges_from_grey(grey, mesh_config=mesh_config)
     if intermediate_dir is not None:
         intermediate_dir.mkdir(parents=True, exist_ok=True)
-        edges_img = Image.fromarray(edges, mode="L")
-        edges_img.save(intermediate_dir / "edges.png")
+        Image.fromarray(edges).save(intermediate_dir / "edges.png")
+        if regular is not None:
+            Image.fromarray(closed_edges).save(intermediate_dir / "closed_edges.png")
+            overlay = utils.overlay_mesh_lines(img, regular[0])
+            overlay.save(intermediate_dir / "lines.png")
+            overlay.save(intermediate_dir / "mesh.png")
+            return regular
 
     return compute_mesh_from_edges(
         closed_edges,

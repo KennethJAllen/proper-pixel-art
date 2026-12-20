@@ -137,11 +137,90 @@ The extra stress cases are separate from the weighted mesh corpus.
 The performance script runs each case in a fresh process on Linux or macOS.
 It prints JSON lines with elapsed seconds, peak process RSS in MiB (including
 setup), and throughput for a 12-frame 512×512 GIF converted to MP4. Timings
-exclude fixture preparation. Select one probe with e.g. `--case 512`. The
-2048 probe can require several GiB. These measurements are advisory.
+exclude fixture preparation. Select one probe with e.g. `--case 512`. Older revisions can require several GiB for the 2048 probe. These measurements are advisory.
 
 For a visual comparison, run `uv run python scripts/gen_outputs.py --output-dir /tmp/before`
 on the base revision with the comparison tooling installed. On the candidate
 run `uv run python scripts/gen_outputs.py --baseline-dir /tmp/before`.
 Each case's comparison.png shows input, previous result, current result, and
 mesh. Without a baseline directory the frozen examples are used where available.
+
+## Detector and sampling experiments against PR #77
+
+Reference revision `bd510ac`, Python 3.14.6, locked dependencies. The corpus,
+weight profile and geometry metrics stayed fixed. The first rows below are
+experiments on the reference detector. Each row changes only the indicated
+stage or stages. All counts are out of 108.
+
+| Change | Width | Dimensions | All |
+| --- | ---: | ---: | ---: |
+| Reference | 104 | 99 | 98 |
+| No closing (1×1 kernel) | 102 | 100 | 99 |
+| No Hough anchors (outer bounds only) | 108 | 108 | 108 |
+| No Hough anchors or width scoring | 108 | 108 | 108 |
+| Zero gradient profiles | 73 | 69 | 67 |
+| No autocorrelation | 82 | 78 | 68 |
+| No snapping | 103 | 99 | 97 |
+| No outlier trimming | 103 | 99 | 98 |
+| No width scoring | 104 | 99 | 98 |
+| No oversized-gap repair | 104 | 99 | 98 |
+| Native-scale detection | 94 | 98 | 52 |
+| No border crop | 106 | 100 | 99 |
+| First differences | 80 | 78 | 78 |
+| First differences without Hough | 80 | 80 | 80 |
+| Plateau peaks without Hough, peak spacing preferred | 106 | 106 | 106 |
+| Regular-grid shortcut with irregular-grid fallback | 108 | 108 | 108 |
+
+First differences lost every blur case. Applying one global period to real
+art can miss local drift, even when both axes give the same period. For
+example, using only the period and snapping on Ash gave 54×61 cells versus
+52×60 on the reference. The shortcut therefore requires at least two peaks
+above half the maximum on each axis, all at one offset per axis. The fallback
+keeps line anchors and validation. The double-width and widened-gap unit
+tests cover failures absent from this corpus.
+
+The two noise and eight texture failures were recovered. In the separate
+reconstruction report both methods recovered the 16×12 equal-luminance case
+exactly. All other report rows and all seven example result PNGs matched the
+reference. Color-only edges in images with varying luminance can still be
+missed.
+
+### Color selection
+
+Using the known construction cells from the blur and noise families, the
+following are mean absolute errors in grayscale levels across 3,840 cells per
+family. These probes isolate color selection before merging. The center crop
+drops a quarter of the width (rounded down) from each side. Both bin methods
+take the median in the winning bin of width 52.
+
+| Estimator | Blur | Noise |
+| --- | ---: | ---: |
+| Median | 2.72 | 1.27 |
+| Center median | 0.40 | 2.07 |
+| Single bin grid | 2.55 | 1.89 |
+| Two offset grids | 2.65 | 1.29 |
+
+The center crop trades away noise resistance. A separate greedy merge trial
+visited visible colors in decreasing frequency, snapping to the nearest
+existing representative within 12 RGB units. It changed four of seven
+examples processed in dominant mode, reducing Pumpkin from 126 colors to
+78. Neither trial justified changing the default color rules.
+
+### Local performance
+
+Medians of three runs of `scripts/benchmark.py` per revision on the same
+Linux host. Each row includes detection and color processing. Video uses
+the script's 12-frame GIF-to-MP4 conversion.
+
+| Probe | Seconds before | Seconds after | Peak MiB before | Peak MiB after |
+| --- | ---: | ---: | ---: | ---: |
+| 512 | 0.72 | 0.41 | 286 | 229 |
+| 1024 | 1.95 | 0.51 | 841 | 245 |
+| 2048 | 8.12 | 1.22 | 2996 | 263 |
+| Video | 5.88 | 1.25 | 321 | 152 |
+
+Video throughput rose from 2.04 to 9.63 FPS. These are regular grids.
+Irregular inputs can trigger additional scoring. The batch target limits
+color work to about 131,072 sample intersections, with a minimum of one
+complete mesh row. Very tall cells can exceed that target. GIF export still
+holds processed frames in memory.

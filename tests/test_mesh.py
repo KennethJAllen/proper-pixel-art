@@ -466,3 +466,62 @@ def test_scoring_reuses_half_open_cells_and_keeps_frames_separate():
     # Frame one variances are 1 and 0, frame two has 0 and 4.
     assert mesh.score_mesh(stack, lines) == pytest.approx(1.25)
     assert mesh.score_mesh(stack[0], lines) == pytest.approx(0.5)
+
+
+def test_profile_width_counts_each_flat_top_once():
+    profile = np.zeros(50)
+    profile[5:7] = profile[15:17] = profile[25:27] = 90
+    assert mesh.estimate_width_from_profile(profile) == 10
+
+
+def test_regular_grid_uses_profile_phase_with_partial_cells(monkeypatch, tmp_path):
+    image = Image.fromarray(_checker_grey(14, 8)).crop((6, 1, 109, 106))
+    expected = ([0, *range(2, 103, 8), 103], [0, *range(7, 105, 8), 105])
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("A regular grid should not need Hough lines")
+
+    monkeypatch.setattr(mesh, "detect_mesh_lines", unexpected)
+    assert mesh.compute_mesh(image) == (expected, 8)
+    assert mesh.compute_mesh(image, tmp_path) == (expected, 8)
+    assert {"edges.png", "closed_edges.png", "lines.png", "mesh.png"} <= {
+        path.name for path in tmp_path.iterdir()
+    }
+
+
+def test_regular_grid_rejects_a_displaced_peak():
+    profile = np.zeros(128)
+    profile[8::8] = 100
+    shifted = profile.copy()
+    shifted[64:66] = [0, 100]
+    assert mesh.estimate_width_by_autocorrelation(shifted) == 8
+    assert mesh.estimation.regular_mesh((profile, shifted)) is None
+
+
+@pytest.mark.parametrize("family", ["texture", "noise"])
+def test_periodic_grid_resists_spurious_edges(family):
+    from tests.synthetic_mesh import expected_mesh, synthetic_cases
+
+    for _, kind, width, image, offset in synthetic_cases():
+        if kind == family:
+            lines, scale, detected = mesh.compute_mesh_with_scaling(image)
+            assert detected == width * scale
+            assert list(lines) == expected_mesh(image.size, width, scale, offset)
+
+
+def test_scoring_clips_empty_cells_and_weights_by_area():
+    grey = np.arange(8 * 9, dtype=np.uint8).reshape(8, 9)
+    mesh_lines = ([-3, -1, 2, 8, 8, 10], [1, 3, 6])
+    expected = (
+        sum(
+            region.size * np.var(region)
+            for region in (
+                grey[y, x]
+                for y in (slice(1, 3), slice(3, 6))
+                for x in (slice(0, 2), slice(2, 8), slice(8, 9))
+            )
+        )
+        / 45
+    )
+    assert mesh.score_mesh(grey, mesh_lines) == pytest.approx(expected)
+    assert np.isinf(mesh.score_mesh(grey, ([10, 15], [0, 2])))

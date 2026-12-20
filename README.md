@@ -336,7 +336,9 @@ Here's a step-by-step overview, applied to this GPT-4o-generated blob:
 
 1) Upscale by a factor of 2 using nearest neighbor to help identify the pixel mesh.
 
-2) Replace mostly transparent pixels with a background color for detection. Ignore a narrow border when computing edges and gradients to suppress artifacts. The mesh still covers the entire image.
+2) Replace mostly transparent pixels with a background color for detection. Ignore a narrow border when computing edges and gradients to suppress artifacts. The mesh still covers the entire image. If the interior has constant luminance, use the RGB channel with the greatest range to reveal color-only edges.
+
+   For still images with automatic width and line snapping enabled, first look for a regular grid. Sum the absolute central differences along each axis. If both profiles have the same autocorrelation period and strong peaks consistently line up at that interval, use those offsets and skip to step 7. This preserves partial cells along the edges. Otherwise use steps 3–6. When saving intermediate images, the regular path still produces edge previews and shows the recovered grid in both line overlays.
 
 3) Find edges of the pixel art using [Canny edge detection](https://docs.opencv.org/4.x/da/d22/tutorial_py_canny.html).
 
@@ -350,13 +352,13 @@ Here's a step-by-step overview, applied to this GPT-4o-generated blob:
 
 <img src="https://raw.githubusercontent.com/KennethJAllen/proper-pixel-art/main/assets/blob/lines.png" width="80%" alt="blob lines"/>
 
-6) Estimate the grid spacing per axis from the median gap between detected lines when there are enough of them, otherwise from the spacing of profile peaks or the autocorrelation period of the profile and reconcile the two axes into one pixel width (pixels are assumed square; a wildly larger axis is distrusted). The estimate is then validated by reconstruction error: candidate widths are scored by the within-cell color variance of their meshes, and the estimate is replaced only when another estimator's width scores decisively better (this catches e.g. locking on to twice the true pixel width). Finally, complete the mesh by evenly subdividing the gaps between detected lines, snapping each interpolated line to a nearby profile peak.
+6) Estimate the spacing on each axis from the median gap between detected lines. If there are too few gaps, use profile autocorrelation, then the spacing between peaks. Count each flat-topped peak once. Combine the two estimates into a single width, assuming square pixels. If one estimate is much larger, favor the smaller one. Validate candidate widths by measuring how much the brightness varies within cells. Replace the estimate only if another candidate scores decisively better. Finally, subdivide gaps evenly and snap the interpolated lines to nearby profile peaks.
 
 <img src="https://raw.githubusercontent.com/KennethJAllen/proper-pixel-art/main/assets/blob/mesh.png" width="80%" alt="blob mesh"/>
 
 7) Process the colors with one of two methods, selected by `colors.method` (`--color-method`): `palette` quantizes the original image to a small number of colors (see the `--colors` tuning note above), while `dominant` (the default) preserves the original colors.
 
-8) In each cell specified by the mesh, choose a representative color for the pixel: the most common quantized color among opaque samples (palette method) or the dominant color by offset binning (dominant method). Recreate the original image with one pixel per cell. With the dominant method, near-duplicate output colors are then merged (agglomerative clustering with a distance cutoff) so flat areas collapse to a single color.
+8) Choose one color per cell. The palette method uses the most common palette index among opaque samples. The dominant method uses offset binning and merges similar output colors by agglomerative clustering. Process complete rows of cells in batches. Each source pixel votes in proportion to its overlap with the cell, giving the same result as sampling a nearest-neighbor enlargement.
 
     - Result upscaled by a factor of $20 \times$ using nearest neighbor.
 
@@ -364,4 +366,4 @@ Here's a step-by-step overview, applied to this GPT-4o-generated blob:
 
 ### Videos and GIFs
 
-The same algorithm generalizes to animations by exploiting the fact that every frame shares one underlying pixel grid and palette. Rather than solving frames independently (which would make the mesh and colors jitter frame-to-frame), the mesh-detection steps (1–6) and color quantization (step 7) are run once over a sample of frames to fix a single grid and shared palette. That grid and palette are then applied to snap every frame (step 8), so the whole animation resolves to consistent, true pixel resolution.
+Animations use edge votes from sampled frames to build a shared mesh. The sampler reuses the overlap between native pixels and that mesh for every frame. Palette selection or dominant-color merging is fitted once on the samples to keep colors consistent over time.
