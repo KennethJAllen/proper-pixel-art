@@ -268,6 +268,7 @@ All tuning lives in the config object (see [Configuration file](#configuration-f
 - `image` / `input_path` — the PIL image (`pixelate`) or video/GIF path (`pixelate_video`) to pixelate.
 - `config` : `PixelateConfig | None` — a bundle of every tunable parameter.
 - `intermediate_dir` : `Path | None` — directory to save images visualizing intermediate algorithm steps.
+- `diagnostics` (optional keyword for `pixelate`) — pass an empty dict to collect the detection method, stage timings and any fractional grid profiles and scores. See the [benchmark guide](benchmarks/README.md).
 - `output_path` (`pixelate_video` only) — output file or directory; its `.mp4`/`.gif` suffix selects the format, otherwise `config.video.output_format` applies.
 
 #### Returns
@@ -276,7 +277,7 @@ All tuning lives in the config object (see [Configuration file](#configuration-f
 
 - `image` — the true-resolution PIL image.
 - `mesh` — the detected `(lines_x, lines_y)` pixel-grid boundaries. Each cell covers `[x0, x1) × [y0, y1)`. The last boundaries equal the full scaled width and height.
-- `pixel_width` — the input-image pixel width used (detected or configured).
+- `pixel_width` — the detected or configured width. When the two axes are fitted independently, this integer reports the rounded mean column width in scaled coordinates. Read `mesh` for the actual column widths and row heights.
 - `upscale_factor` — the internal upscale factor `mesh`/`pixel_width` are expressed in; divide by it for original-image coordinates.
 
 `pixelate_video` returns the output file `Path`.
@@ -338,7 +339,12 @@ Here's a step-by-step overview, applied to this GPT-4o-generated blob:
 
 2) Replace mostly transparent pixels with a background color for detection. Ignore a narrow border when computing edges and gradients to suppress artifacts. The mesh still covers the entire image. If the interior has constant luminance, use the RGB channel with the greatest range to reveal color-only edges.
 
-   For still images with automatic width and line snapping enabled, first look for a regular grid. Sum the absolute central differences along each axis. If both profiles have the same autocorrelation period and strong peaks consistently line up at that interval, use those offsets and skip to step 7. This preserves partial cells along the edges. Otherwise use steps 3–6. When saving intermediate images, the regular path still produces edge previews and shows the recovered grid in both line overlays.
+   For still images with automatic width and line snapping enabled, first look for a regular grid. Sum the absolute central differences along each axis. If both profiles have the same autocorrelation period and strong peaks consistently line up at that interval, use those offsets and skip to step 7. This preserves partial cells along the edges. When the regular grid check fails and width validation is enabled, try fitting each axis independently at the original resolution.
+
+   - Measure changes in premultiplied red, green, blue and alpha. This keeps invisible colors out of the measurements. Sharp changes reveal boundaries. With bilinear scaling, changes of slope instead reveal the centers of the original pixels.
+   - Score possible row and column counts using the frequency and phase of these signals. A count of 33 across 158 source pixels gives a pitch of about 4.79 pixels. Round each boundary separately to avoid accumulating error.
+   - If strong edges drift away from a uniform grid, use dynamic programming to select a sequence of peaks, skipping stray ones and filling in missing cuts.
+   - Accept a supported grid and skip to step 7. If evidence is weak or conflicts with a common period on both axes, use steps 3–6. Explicit widths also follow steps 3–6. Intermediate images still include edge previews and line overlays on all paths.
 
 3) Find edges of the pixel art using [Canny edge detection](https://docs.opencv.org/4.x/da/d22/tutorial_py_canny.html).
 

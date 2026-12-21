@@ -1,5 +1,7 @@
 # Synthetic mesh quality benchmark
 
+See the [benchmark CLI](../benchmarks/README.md) to compare revisions on this corpus, reconstruction cases, repository examples and optional external suites.
+
 Run the opt-in quality suite:
 
 ```sh
