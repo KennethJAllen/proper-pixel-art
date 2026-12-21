@@ -7,3 +7,4 @@
 output/
 tests/outputs/
 assets/video
+.benchmark-cache/

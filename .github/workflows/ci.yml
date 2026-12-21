@@ -18,6 +18,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 2
       - name: Install uv
         uses: astral-sh/setup-uv@v10.3.2
         with:
@@ -39,6 +41,32 @@ jobs:
           else
             echo "Synthetic mesh benchmark did not produce a report. Check the job logs." >> "$GITHUB_STEP_SUMMARY"
           fi
+
+      - name: Compare local cases with the first parent
+        continue-on-error: true
+        run: |
+          uv run python -m benchmarks compare --base HEAD^ --profile standard --output grid-report
+          cat grid-report/summary.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Download latest release examples
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download --repo "$GITHUB_REPOSITORY" \
+            --pattern '*-result.png' --dir "$RUNNER_TEMP/released"
+      - name: Compare examples with the release and first parent
+        continue-on-error: true
+        run: |
+          uv run python -m benchmarks compare --base HEAD^ --profile visual \
+            --release-dir "$RUNNER_TEMP/released" --output grid-report/examples
+      - name: Save grid comparison and example gallery
+        uses: actions/upload-artifact@v4
+        if: always()
+        continue-on-error: true
+        with:
+          name: grid-report
+          path: grid-report/
+          retention-days: 14
 
   lint:
     runs-on: ubuntu-latest

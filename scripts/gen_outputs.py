@@ -9,6 +9,7 @@ CONTRIBUTING.md -> Visual validation.
 """
 
 import argparse
+import shutil
 import sys
 from pathlib import Path
 
@@ -22,6 +23,27 @@ from proper_pixel_art import PixelateConfig, PixelateResult, pixelate, utils  # 
 from tests.cases import PIXELATE_PNG_CASES  # noqa: E402
 
 OUTPUT_DIR = ROOT / "tests" / "outputs"
+
+
+def release_files():
+    """Map stable GitHub asset names to the outputs used in the README and gallery."""
+    for case in PIXELATE_PNG_CASES:
+        for step in ("result", "mesh"):
+            yield f"{case}-{step}.png", Path(case) / f"{step}.png"
+    for step in ("edges", "closed_edges", "lines"):
+        yield f"blob-{step}.png", Path("blob") / f"{step}.png"
+
+
+def stage_release(rendered: Path, destination: Path) -> None:
+    """Stage only verified PNGs in a fresh directory, never stale debug files."""
+    if destination.resolve().is_relative_to((ROOT / "assets").resolve()):
+        raise ValueError("The reference assets are frozen")
+    destination.mkdir(parents=True, exist_ok=False)
+    for name, relative in release_files():
+        source = rendered / relative
+        with Image.open(source, formats=["PNG"]) as image:
+            image.verify()
+        shutil.copyfile(source, destination / name)
 
 
 def mesh_preview(source: Image.Image, result: PixelateResult) -> Image.Image:
@@ -65,6 +87,11 @@ def main() -> None:
         default=ROOT / "assets",
         help="Earlier output directory containing <name>/result.png",
     )
+    parser.add_argument(
+        "--release-dir",
+        type=Path,
+        help="Also stage release assets in this new directory",
+    )
     args = parser.parse_args()
     if args.output_dir.resolve().is_relative_to((ROOT / "assets").resolve()):
         parser.error("The reference assets are frozen")
@@ -95,6 +122,9 @@ def main() -> None:
         print(
             f"  wrote {out_dir / 'result.png'} ({result.image.width}x{result.image.height})"
         )
+
+    if args.release_dir:
+        stage_release(args.output_dir, args.release_dir)
 
     print(
         f"\nRegenerated {len(PIXELATE_PNG_CASES)} case(s) in "

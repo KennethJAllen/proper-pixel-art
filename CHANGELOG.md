@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Still images with automatic detection can use different horizontal and
+  vertical spacing, fractional pitches and locally drifting boundaries.
+  The integer width on this path describes the average column width rounded
+  in scaled coordinates. Use the mesh for exact positions.
+- Added optional detection diagnostics and a [benchmark CLI](benchmarks/README.md)
+  to compare revisions and inspect individual reconstructions.
+
 - Regular still-image grids can bypass line detection. Flat-topped peaks
   count once, and a contrasting color channel can recover grids with
   constant luminance. Automatic widths and output dimensions can change.

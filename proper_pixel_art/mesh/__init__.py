@@ -29,6 +29,7 @@ from .estimation import (
     regular_mesh,
     resolve_pixel_width,
 )
+from .lattice import lattice_mesh
 from .scoring import score_mesh, select_pixel_width
 
 __all__ = [
@@ -185,29 +186,52 @@ def compute_mesh(
     intermediate_dir: Path | None = None,
     pixel_width: int | None = None,
     mesh_config: MeshConfig | None = None,
+    *,
+    _source: Image.Image | None = None,
+    diagnostics: dict | None = None,
 ) -> tuple[Mesh, int]:
     """Detect and complete a mesh in the supplied image's coordinate system."""
     mesh_config = mesh_config or MeshConfig()
     grey = compute_grey(img, mesh_config=mesh_config)
     profiles = compute_gradient_profiles(grey, _detection_crop(grey, mesh_config))
-    regular = (
+    inferred = (
         regular_mesh(profiles)
         if pixel_width is None and mesh_config.snap_lines
         else None
     )
-    if regular is not None and intermediate_dir is None:
-        return regular
+    if diagnostics is not None:
+        diagnostics.clear()
+        diagnostics["method"] = "regular" if inferred else "anchors"
+    if (
+        inferred is None
+        and pixel_width is None
+        and mesh_config.snap_lines
+        and mesh_config.validate_width
+    ):
+        # On a nearest-neighbor enlargement the artificial steps would
+        # obscure the slope changes that identify bilinear resampling.
+        source = img if _source is None else _source
+        inferred = lattice_mesh(
+            source,
+            img.width // source.width,
+            mesh_config.crop_border_pixels,
+            diagnostics,
+        )
+        if diagnostics is not None and inferred is not None:
+            diagnostics["method"] = "lattice"
+    if inferred is not None and intermediate_dir is None:
+        return inferred
 
     edges, closed_edges = edges_from_grey(grey, mesh_config=mesh_config)
     if intermediate_dir is not None:
         intermediate_dir.mkdir(parents=True, exist_ok=True)
         Image.fromarray(edges).save(intermediate_dir / "edges.png")
-        if regular is not None:
+        if inferred is not None:
             Image.fromarray(closed_edges).save(intermediate_dir / "closed_edges.png")
-            overlay = utils.overlay_mesh_lines(img, regular[0])
+            overlay = utils.overlay_mesh_lines(img, inferred[0])
             overlay.save(intermediate_dir / "lines.png")
             overlay.save(intermediate_dir / "mesh.png")
-            return regular
+            return inferred
 
     return compute_mesh_from_edges(
         closed_edges,
@@ -226,6 +250,8 @@ def compute_mesh_with_scaling(
     intermediate_dir: Path | None = None,
     pixel_width: int | None = None,
     mesh_config: MeshConfig | None = None,
+    *,
+    diagnostics: dict | None = None,
 ) -> tuple[Mesh, int, int]:
     """Return the mesh, scale and width in the chosen scaled image."""
 
@@ -235,6 +261,8 @@ def compute_mesh_with_scaling(
             intermediate_dir=intermediate_dir,
             pixel_width=width,
             mesh_config=mesh_config,
+            _source=img,
+            diagnostics=diagnostics,
         )
 
     return with_scale_fallback(detect, upscale_factor, pixel_width)

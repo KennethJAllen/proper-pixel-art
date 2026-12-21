@@ -1,0 +1,9 @@
+experiments:
+  native:
+    initial_upscale_factor: 1
+  no_validation:
+    mesh:
+      validate_width: false
+  palette:
+    colors:
+      method: palette

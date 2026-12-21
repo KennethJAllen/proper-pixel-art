@@ -19,7 +19,7 @@ by [Kenneth Allen](https://www.kennethallenmath.com/)
       <h1>→</h1>
     </td>
     <td width="47%">
-      <img src="https://raw.githubusercontent.com/KennethJAllen/proper-pixel-art/main/assets/mountain/result.png" style="width:100%;" />
+      <img src="https://github.com/KennethJAllen/proper-pixel-art/releases/latest/download/mountain-result.png" alt="Pixelated mountain" style="width:100%;" />
       <br><small>Clean, true-resolution pixel art</small>
     </td>
   </tr>
@@ -47,9 +47,9 @@ Converts noisy, high-resolution pixel-art-style images (from generative models o
 
 ## Examples
 
-The algorithm is robust. It performs well for images that are already approximately aligned to a grid.
+The algorithm works best when the image already follows a rough grid. Each cell in the detected mesh becomes one output pixel.
 
-Here are a few examples. A mesh is computed, where each cell corresponds to one pixel.
+The results and mesh overlays show the [latest release](https://github.com/KennethJAllen/proper-pixel-art/releases/latest). Development builds may produce different results.
 
 ### Bat
 
@@ -62,11 +62,11 @@ Here are a few examples. A mesh is computed, where each cell corresponds to one 
       <br><small>Noisy, High Resolution</small>
     </td>
     <td width="33%">
-      <img src="https://raw.githubusercontent.com/KennethJAllen/proper-pixel-art/main/assets/bat/mesh.png" style="width:100%;" />
+      <img src="https://github.com/KennethJAllen/proper-pixel-art/releases/latest/download/bat-mesh.png" alt="Detected grid for bat" style="width:100%;" />
       <br><small>Mesh</small>
     </td>
     <td width="33%">
-      <img src="https://raw.githubusercontent.com/KennethJAllen/proper-pixel-art/main/assets/bat/result.png" style="width:100%;" />
+      <img src="https://github.com/KennethJAllen/proper-pixel-art/releases/latest/download/bat-result.png" alt="Pixelated bat" style="width:100%;" />
       <br><small>True Pixel Resolution</small>
     </td>
   </tr>
@@ -83,11 +83,11 @@ Here are a few examples. A mesh is computed, where each cell corresponds to one 
       <br><small>Noisy, High Resolution</small>
     </td>
     <td width="33%">
-      <img src="https://raw.githubusercontent.com/KennethJAllen/proper-pixel-art/main/assets/ash/mesh.png" style="width:100%;" />
+      <img src="https://github.com/KennethJAllen/proper-pixel-art/releases/latest/download/ash-mesh.png" alt="Detected grid for ash" style="width:100%;" />
       <br><small>Mesh</small>
     </td>
     <td width="33%">
-      <img src="https://raw.githubusercontent.com/KennethJAllen/proper-pixel-art/main/assets/ash/result.png" style="width:100%;" />
+      <img src="https://github.com/KennethJAllen/proper-pixel-art/releases/latest/download/ash-result.png" alt="Pixelated ash" style="width:100%;" />
       <br><small>True Pixel Resolution</small>
     </td>
   </tr>
@@ -104,11 +104,11 @@ Here are a few examples. A mesh is computed, where each cell corresponds to one 
       <br><small>Noisy, High Resolution</small>
     </td>
     <td width="33%">
-      <img src="https://raw.githubusercontent.com/KennethJAllen/proper-pixel-art/main/assets/demon/mesh.png" style="width:100%;" />
+      <img src="https://github.com/KennethJAllen/proper-pixel-art/releases/latest/download/demon-mesh.png" alt="Detected grid for demon" style="width:100%;" />
       <br><small>Mesh</small>
     </td>
     <td width="33%">
-      <img src="https://raw.githubusercontent.com/KennethJAllen/proper-pixel-art/main/assets/demon/result.png" style="width:100%;" />
+      <img src="https://github.com/KennethJAllen/proper-pixel-art/releases/latest/download/demon-result.png" alt="Pixelated demon" style="width:100%;" />
       <br><small>True Pixel Resolution</small>
     </td>
   </tr>
@@ -125,11 +125,11 @@ Here are a few examples. A mesh is computed, where each cell corresponds to one 
       <br><small>Noisy, High Resolution</small>
     </td>
     <td width="33%">
-      <img src="https://raw.githubusercontent.com/KennethJAllen/proper-pixel-art/main/assets/pumpkin/mesh.png" style="width:100%;" />
+      <img src="https://github.com/KennethJAllen/proper-pixel-art/releases/latest/download/pumpkin-mesh.png" alt="Detected grid for pumpkin" style="width:100%;" />
       <br><small>Mesh</small>
     </td>
     <td width="33%">
-      <img src="https://raw.githubusercontent.com/KennethJAllen/proper-pixel-art/main/assets/pumpkin/result.png" style="width:100%;" />
+      <img src="https://github.com/KennethJAllen/proper-pixel-art/releases/latest/download/pumpkin-result.png" alt="Pixelated pumpkin" style="width:100%;" />
       <br><small>True Pixel Resolution</small>
     </td>
   </tr>
@@ -268,6 +268,7 @@ All tuning lives in the config object (see [Configuration file](#configuration-f
 - `image` / `input_path` — the PIL image (`pixelate`) or video/GIF path (`pixelate_video`) to pixelate.
 - `config` : `PixelateConfig | None` — a bundle of every tunable parameter.
 - `intermediate_dir` : `Path | None` — directory to save images visualizing intermediate algorithm steps.
+- `diagnostics` (optional keyword for `pixelate`) — pass an empty dict to collect the detection method, stage timings and any fractional grid profiles and scores. See the [benchmark guide](benchmarks/README.md).
 - `output_path` (`pixelate_video` only) — output file or directory; its `.mp4`/`.gif` suffix selects the format, otherwise `config.video.output_format` applies.
 
 #### Returns
@@ -276,7 +277,7 @@ All tuning lives in the config object (see [Configuration file](#configuration-f
 
 - `image` — the true-resolution PIL image.
 - `mesh` — the detected `(lines_x, lines_y)` pixel-grid boundaries. Each cell covers `[x0, x1) × [y0, y1)`. The last boundaries equal the full scaled width and height.
-- `pixel_width` — the input-image pixel width used (detected or configured).
+- `pixel_width` — the detected or configured width. When the two axes are fitted independently, this integer reports the rounded mean column width in scaled coordinates. Read `mesh` for the actual column widths and row heights.
 - `upscale_factor` — the internal upscale factor `mesh`/`pixel_width` are expressed in; divide by it for original-image coordinates.
 
 `pixelate_video` returns the output file `Path`.
@@ -318,7 +319,7 @@ This tool can also be used to convert real images to pixel art: first request a 
       <h1>→</h1>
     </td>
     <td width="47%">
-      <img src="https://raw.githubusercontent.com/KennethJAllen/proper-pixel-art/main/assets/mountain/result.png" style="width:100%;" />
+      <img src="https://github.com/KennethJAllen/proper-pixel-art/releases/latest/download/mountain-result.png" alt="Pixelated mountain" style="width:100%;" />
       <br><small>True-resolution pixel art</small>
     </td>
   </tr>
@@ -338,31 +339,36 @@ Here's a step-by-step overview, applied to this GPT-4o-generated blob:
 
 2) Replace mostly transparent pixels with a background color for detection. Ignore a narrow border when computing edges and gradients to suppress artifacts. The mesh still covers the entire image. If the interior has constant luminance, use the RGB channel with the greatest range to reveal color-only edges.
 
-   For still images with automatic width and line snapping enabled, first look for a regular grid. Sum the absolute central differences along each axis. If both profiles have the same autocorrelation period and strong peaks consistently line up at that interval, use those offsets and skip to step 7. This preserves partial cells along the edges. Otherwise use steps 3–6. When saving intermediate images, the regular path still produces edge previews and shows the recovered grid in both line overlays.
+   For still images with automatic width and line snapping enabled, first look for a regular grid. Sum the absolute central differences along each axis. If both profiles have the same autocorrelation period and strong peaks consistently line up at that interval, use those offsets and skip to step 7. This preserves partial cells along the edges. When the regular grid check fails and width validation is enabled, try fitting each axis independently at the original resolution.
+
+   - Measure changes in premultiplied red, green, blue and alpha. This keeps invisible colors out of the measurements. Sharp changes reveal boundaries. With bilinear scaling, changes of slope instead reveal the centers of the original pixels.
+   - Score possible row and column counts using the frequency and phase of these signals. A count of 33 across 158 source pixels gives a pitch of about 4.79 pixels. Round each boundary separately to avoid accumulating error.
+   - If strong edges drift away from a uniform grid, use dynamic programming to select a sequence of peaks, skipping stray ones and filling in missing cuts.
+   - Accept a supported grid and skip to step 7. If evidence is weak or conflicts with a common period on both axes, use steps 3–6. Explicit widths also follow steps 3–6. Intermediate images still include edge previews and line overlays on all paths.
 
 3) Find edges of the pixel art using [Canny edge detection](https://docs.opencv.org/4.x/da/d22/tutorial_py_canny.html).
 
-<img src="https://raw.githubusercontent.com/KennethJAllen/proper-pixel-art/main/assets/blob/edges.png" width="80%" alt="blob edges"/>
+<img src="https://github.com/KennethJAllen/proper-pixel-art/releases/latest/download/blob-edges.png" width="80%" alt="blob edges"/>
 
 4) Close small gaps in edges with a [morphological closing](https://docs.opencv.org/4.x/d9/d61/tutorial_py_morphological_ops.html).
 
-<img src="https://raw.githubusercontent.com/KennethJAllen/proper-pixel-art/main/assets/blob/closed_edges.png" width="80%" alt="blob closed edges"/>
+<img src="https://github.com/KennethJAllen/proper-pixel-art/releases/latest/download/blob-closed_edges.png" width="80%" alt="blob closed edges"/>
 
 5) Take the [probabilistic Hough transform](https://docs.opencv.org/4.x/d3/de6/tutorial_js_houghlines.html) to get the coordinates of lines in the detected edges. Only keep lines that are close to vertical or horizontal giving some grid coordinates. Cluster lines that are closeby together, then snap each detected line to the nearest peak of a gradient projection profile (the image's gradient magnitude summed along each axis, which peaks at pixel boundaries).
 
-<img src="https://raw.githubusercontent.com/KennethJAllen/proper-pixel-art/main/assets/blob/lines.png" width="80%" alt="blob lines"/>
+<img src="https://github.com/KennethJAllen/proper-pixel-art/releases/latest/download/blob-lines.png" width="80%" alt="blob lines"/>
 
 6) Estimate the spacing on each axis from the median gap between detected lines. If there are too few gaps, use profile autocorrelation, then the spacing between peaks. Count each flat-topped peak once. Combine the two estimates into a single width, assuming square pixels. If one estimate is much larger, favor the smaller one. Validate candidate widths by measuring how much the brightness varies within cells. Replace the estimate only if another candidate scores decisively better. Finally, subdivide gaps evenly and snap the interpolated lines to nearby profile peaks.
 
-<img src="https://raw.githubusercontent.com/KennethJAllen/proper-pixel-art/main/assets/blob/mesh.png" width="80%" alt="blob mesh"/>
+<img src="https://github.com/KennethJAllen/proper-pixel-art/releases/latest/download/blob-mesh.png" width="80%" alt="blob mesh"/>
 
 7) Process the colors with one of two methods, selected by `colors.method` (`--color-method`): `palette` quantizes the original image to a small number of colors (see the `--colors` tuning note above), while `dominant` (the default) preserves the original colors.
 
 8) Choose one color per cell. The palette method uses the most common palette index among opaque samples. The dominant method uses offset binning and merges similar output colors by agglomerative clustering. Process complete rows of cells in batches. Each source pixel votes in proportion to its overlap with the cell, giving the same result as sampling a nearest-neighbor enlargement.
 
-    - Result upscaled by a factor of $20 \times$ using nearest neighbor.
+    - Result upscaled by a factor of $25 \times$ using nearest neighbor.
 
-<img src="https://raw.githubusercontent.com/KennethJAllen/proper-pixel-art/main/assets/blob/result.png" width="80%" alt="blob pixelated"/>
+<img src="https://github.com/KennethJAllen/proper-pixel-art/releases/latest/download/blob-result.png" width="80%" alt="blob pixelated"/>
 
 ### Videos and GIFs
 

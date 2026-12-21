@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from pathlib import Path
+from time import perf_counter
 
 import numpy as np
 from PIL import Image
@@ -40,7 +41,8 @@ class PixelateResult:
         mesh: (lines_x, lines_y) pixel-grid coordinates in the upscaled input
             frame (the input scaled by ``upscale_factor``).
         pixel_width: The input-image pixel width used (detected or configured),
-            in upscaled coordinates.
+            in upscaled coordinates. For independent axes this reports the
+            rounded mean column width. Use mesh for the exact boundaries.
         upscale_factor: The internal upscale factor ``mesh`` and
             ``pixel_width`` refer to; divide by it for original-image
             coordinates.
@@ -56,6 +58,8 @@ def pixelate(
     image: Image.Image,
     config: PixelateConfig | None = None,
     intermediate_dir: Path | None = None,
+    *,
+    diagnostics: dict | None = None,
 ) -> PixelateResult:
     """
     Computes the true resolution pixel art image.
@@ -69,6 +73,10 @@ def pixelate(
         PixelateConfig.from_yaml; defaults are used when omitted.
     - intermediate_dir:
         directory to save images visualizing intermediate steps.
+    - diagnostics:
+        Optional dict replaced with the detection method, timings and, when
+        attempted, native lattice profiles and scores. Scores are relative
+        evidence, not probabilities. No full-resolution images are retained.
 
     Returns a PixelateResult carrying the pixelated image plus the detected
     mesh and pixel width.
@@ -77,6 +85,8 @@ def pixelate(
 
     image_rgba = utils.as_rgba(image)
 
+    if diagnostics is not None:
+        start = perf_counter()
     # Calculate the pixel mesh lines
     mesh_lines, upscale_factor, pixel_width = mesh.compute_mesh_with_scaling(
         image_rgba,
@@ -84,8 +94,11 @@ def pixelate(
         intermediate_dir=intermediate_dir,
         pixel_width=cfg.pixel_width,
         mesh_config=cfg.mesh,
+        diagnostics=diagnostics,
     )
 
+    if diagnostics is not None:
+        detected = perf_counter()
     sampler = CellSampler(mesh_lines, image_rgba.size, upscale_factor)
     if cfg.colors.method == "palette":
         processed = colors.palette_img(image_rgba, cfg.colors, intermediate_dir)
@@ -98,6 +111,8 @@ def pixelate(
     else:
         result = sampler.sample(np.asarray(image_rgba), cfg.colors)
 
+    if diagnostics is not None:
+        sampled = perf_counter()
     if cfg.colors.method == "dominant" and cfg.colors.dominant.merge_distance > 0:
         result = colors.merge_output_colors(
             result,
@@ -110,6 +125,13 @@ def pixelate(
 
     if cfg.scale_result is not None and cfg.scale_result > 1:
         result = utils.scale_img(result, int(cfg.scale_result))
+
+    if diagnostics is not None:
+        diagnostics["seconds"] = {
+            "detection": detected - start,
+            "sampling": sampled - detected,
+            "postprocessing": perf_counter() - sampled,
+        }
 
     return PixelateResult(
         image=result,

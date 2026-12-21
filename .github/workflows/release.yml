@@ -38,6 +38,12 @@ jobs:
       - name: Build package
         if: steps.check.outputs.exists == 'false'
         run: uv build
+      - name: Render README examples from the release commit
+        if: steps.check.outputs.exists == 'false'
+        run: |
+          uv run --locked --no-dev python scripts/gen_outputs.py \
+            --output-dir "$RUNNER_TEMP/rendered" \
+            --release-dir "$RUNNER_TEMP/release-images"
       - name: Create GitHub Release
         # Before publish: a PyPI failure leaves a deletable release, not an
         # orphaned package. Re-runs are idempotent via the release-exists check.
@@ -47,7 +53,9 @@ jobs:
         run: |
           gh release create "v${{ steps.ver.outputs.version }}" \
             --title "v${{ steps.ver.outputs.version }}" \
-            --generate-notes
+            --target "$GITHUB_SHA" \
+            --generate-notes \
+            "$RUNNER_TEMP"/release-images/*.png
       - name: Publish to PyPI
         # Needs PyPI trusted publishing configured in project settings. If you
         # set it to require a GitHub environment, add `environment: <name>` here.
