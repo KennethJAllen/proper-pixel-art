@@ -20,9 +20,15 @@ uv run pytest        # test
 
 ## Visual validation
 
-Pixelation quality is judged **by eye**. The images under `assets/{name}/`
-(inputs and the curated example outputs the README links to) are **frozen**
-references — the workflow below never overwrites them.
+Pixelation quality is judged **by eye**. Keep the original inputs and frozen
+reference outputs under `assets/{name}/`. The release workflow renders the
+README examples from the release commit and attaches them to the GitHub
+release. Algorithm changes need no PNG commits or manual uploads.
+
+For a PR, download the `grid-report` artifact from CI, extract it, and open
+`examples/index.html`. Compare the latest release, base branch and candidate
+alongside the input and detected grids. If a release image is missing, the
+gallery labels the frozen reference when one exists.
 
 When you change the algorithm, regenerate each case's result and intermediate
 visualizations into the gitignored `tests/outputs/{name}/`:
@@ -41,5 +47,7 @@ geometry, and performance checks. The reference assets stay frozen.
 1. Add the input image at `assets/{name}/{name}.png`.
 2. Add an entry in [`tests/cases.py`](../tests/cases.py).
 3. Run `uv run python scripts/gen_outputs.py` and eyeball `tests/outputs/{name}/`.
-4. Commit the input image and the `tests/cases.py` change. (Only add example
-   outputs under `assets/{name}/` if the README references them.)
+4. Commit the input image and the `tests/cases.py` change. The next release
+   includes `{name}-result.png` and `{name}-mesh.png` automatically.
+5. Once that release is live, you can link the new images in the README using
+   the existing `releases/latest/download/` pattern.

@@ -1,9 +1,12 @@
 """Paired case reporting. Unlabelled real images never earn a quality score."""
 
 import json
+import shutil
 from collections import defaultdict
 from html import escape
 from statistics import mean
+
+from tests.cases import ASSETS
 
 
 def passed(row):
@@ -70,7 +73,7 @@ def summary(pairs):
     return "\n".join(lines)
 
 
-def gallery(row, show_base):
+def gallery(row, show_base, folder, release_dir):
     path = escape(row["suite"] + "/" + row["key"])
 
     def thumb(prefix, file, label):
@@ -78,6 +81,19 @@ def gallery(row, show_base):
         return f'<figure><a href="{src}"><img loading="lazy" src="{src}"></a><figcaption>{label}</figcaption></figure>'
 
     images = [thumb("candidate", "input", "Input")]
+    if row["suite"] == "examples" and release_dir is not None:
+        key = row["key"]
+        references = [
+            (release_dir / f"{key}-result.png", "Latest release"),
+            (ASSETS / key / "result.png", "Frozen reference"),
+        ]
+        for source, label in references:
+            if source.is_file():
+                target = folder / "reference" / "examples" / key / "result.png"
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source, target)
+                images.append(thumb("reference", "result", label))
+                break
     if row["suite"] not in ("mesh", "examples"):
         images.append(thumb("candidate", "target", "Target"))
     for file, suffix in [("result", ""), ("mesh", " grid")]:
@@ -91,7 +107,7 @@ def gallery(row, show_base):
     )
 
 
-def write(folder, title, rows, base=None, visual=False):
+def write(folder, title, rows, base=None, visual=False, release_dir=None):
     folder.mkdir(parents=True, exist_ok=True)
     previous = {(r["suite"], r["key"]): r for r in base or []}
     pairs = [
@@ -134,8 +150,9 @@ def write(folder, title, rows, base=None, visual=False):
             label += f" · target {a['gt_cols']}×{a['gt_rows']}"
         if a.get("boundary_f1"):
             label += f" · cut F1 {mean(a['boundary_f1']):.3f}"
+        images = gallery(a, b and "size" in b, folder, release_dir) if visual else ""
         html.append(
-            f'<article class="{state}"><b>{state}</b> {label}{gallery(a, b and "size" in b) if visual else ""}</article>'
+            f'<article class="{state}"><b>{state}</b> {label}{images}</article>'
         )
     html.append("""<script>
     const q=document.querySelector('#q'), state=document.querySelector('#state'), rows=document.querySelectorAll('article')

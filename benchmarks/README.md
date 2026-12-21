@@ -16,6 +16,18 @@ uv run python -m benchmarks inspect drift --suite reconstruction
 uv run python -m benchmarks ablate benchmarks/experiments.yaml --suite reconstruction
 ```
 
+To include the published examples in a local gallery as CI does, use a fresh
+download directory so older files cannot appear as current results.
+
+```sh
+released=$(mktemp -d)
+gh release download --pattern '*-result.png' --dir "$released"
+uv run python -m benchmarks compare --profile visual --release-dir "$released" --output tests/outputs/gallery
+```
+
+The gallery copies each available release image into the report for offline
+viewing. Missing images fall back to a labeled frozen reference if available.
+
 `inspect` renders a single key from the report, with both grids, inputs,
 available targets and outputs. Use `--suite` for keys shared by multiple suites.
 The diagnostics link includes the mesh and, where a target grid exists,

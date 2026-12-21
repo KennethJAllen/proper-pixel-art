@@ -125,6 +125,11 @@ def main():
     parser.add_argument("--xprite", type=Path, default=os.getenv("XPRITE_DIR"))
     parser.add_argument("--cache", type=Path, default=ROOT / ".benchmark-cache")
     parser.add_argument(
+        "--release-dir",
+        type=Path,
+        help="Downloaded release PNGs for the example gallery",
+    )
+    parser.add_argument(
         "--output", type=Path, default=ROOT / "tests/outputs/benchmarks"
     )
     args = parser.parse_args()
@@ -196,6 +201,7 @@ def main():
         rows,
         base,
         visual=args.command == "inspect" or args.profile == "visual",
+        release_dir=args.release_dir,
     )
 
 

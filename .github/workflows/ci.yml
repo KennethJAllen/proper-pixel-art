@@ -47,7 +47,18 @@ jobs:
         run: |
           uv run python -m benchmarks compare --base HEAD^ --profile standard --output grid-report
           cat grid-report/summary.md >> "$GITHUB_STEP_SUMMARY"
-          uv run python -m benchmarks compare --base HEAD^ --profile visual --output grid-report/examples
+      - name: Download latest release examples
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download --repo "$GITHUB_REPOSITORY" \
+            --pattern '*-result.png' --dir "$RUNNER_TEMP/released"
+      - name: Compare examples with the release and first parent
+        continue-on-error: true
+        run: |
+          uv run python -m benchmarks compare --base HEAD^ --profile visual \
+            --release-dir "$RUNNER_TEMP/released" --output grid-report/examples
       - name: Save grid comparison and example gallery
         uses: actions/upload-artifact@v4
         if: always()
